@@ -5,8 +5,8 @@
 // - One unified search with scope filter -> View original + Use in preparation
 // - Strictly at most 3 recent records on Capture home
 // - Distinct chronological Memories feed with date anchors & provenance filters
-// - Separate Preparation view with live Sunrise conflict resolution, place-reassignment consequences, user-added items, and local share summary
-// - Persistent Desktop Source Rail + Mobile Full-Screen Original Sheet with explicit Back & scroll preservation
+// - Separate Preparation view with live dawn-spot conflict resolution, place-reassignment consequences, user-added items, and local share summary
+// - Persistent Wide-Layout Source Rail + Mobile Full-Screen Original Sheet with explicit Back & scroll preservation
 
 import {
   PLACES,
@@ -169,7 +169,7 @@ const ui = {
   // Share preview selection
   shareSelected: {
     'prep-sunrise': true,
-    'prep-gangmun': true,
+    'prep-river': true,
     'prep-parking': true,
     'prep-packing': true,
   },
@@ -264,7 +264,7 @@ function openSourceViewer(sourceId) {
     state.mobileSheetOpen = true;
     document.body.style.overflow = 'hidden';
   } else {
-    state.desktopRailOpen = true;
+    state.railOpen = true;
   }
   renderAll();
 
@@ -284,7 +284,7 @@ function closeSourceViewer() {
     renderAll();
     window.scrollTo({ top: ui.savedScrollY, behavior: 'instant' });
   } else {
-    state.desktopRailOpen = false;
+    state.railOpen = false;
     renderAll();
   }
 }
@@ -387,8 +387,8 @@ async function saveCapturedVoice(isLocalSampleDemo = false) {
     const caption = ui.voiceDraftCaption.trim();
 
     let blobId = null;
-    let audioSrc = isLocalSampleDemo ? '/assets/audio/gangmun-voice.wav' : ui.voiceBlobUrl;
-    let audioState = isLocalSampleDemo ? 'sample-wav' : ui.voiceBlobUrl ? 'local-blob' : 'awaiting';
+    let audioSrc = isLocalSampleDemo ? null : ui.voiceBlobUrl;
+    let audioState = isLocalSampleDemo ? 'transcript-only' : ui.voiceBlobUrl ? 'local-blob' : 'awaiting';
     let persistedMedia = isLocalSampleDemo;
     let mediaWriteError = '';
 
@@ -422,14 +422,14 @@ async function saveCapturedVoice(isLocalSampleDemo = false) {
       audioState,
       audioSrc,
       audioCaption: isLocalSampleDemo
-        ? 'Clearly labelled local sample audio stored in this browser.'
+        ? 'Clearly labelled local sample transcript (audio not bundled).'
         : persistedMedia
           ? 'Recorded and saved locally in this browser. Live transcription is not connected here.'
           : 'Tab-only audio (could not persist to browser IndexedDB). Live transcription is not connected here.',
       excerpt:
         caption ||
         (isLocalSampleDemo
-          ? 'Quiet waves at Gangmun. Bring a notebook next weekend.'
+          ? 'Dawn at Carmel: the north end by the stairs was packed with photographers. Try the south end.'
           : 'Original audio saved locally in this browser · awaiting transcription.'),
       segments: caption
         ? [{ id: `seg-${id}`, time: `00:00–${formatSeconds(durationSec)}`, text: caption, anchor: true }]
@@ -438,13 +438,13 @@ async function saveCapturedVoice(isLocalSampleDemo = false) {
               {
                 id: `seg-${id}`,
                 time: '00:00–00:04',
-                text: 'Quiet waves at Gangmun. Bring a notebook next weekend.',
+                text: 'Dawn at Carmel: the north end by the stairs was packed with photographers. Try the south end.',
                 anchor: true,
               },
             ]
           : [],
       analysisStatus: caption || isLocalSampleDemo ? 'ready' : 'awaiting',
-      searchTerms: `${caption} voice memo recording local gangmun notebook`.toLowerCase(),
+      searchTerms: `${caption} voice memo recording local carmel dawn`.toLowerCase(),
     };
 
     state.sources.unshift(newSource);
@@ -673,22 +673,22 @@ async function addSourceToPreparation(sourceId) {
   const src = getSource(sourceId);
   if (!src) return;
   const builtInIds = [
-    'src-gp-voice2',
-    'src-w-sunrise',
-    'src-gp-photo',
-    'src-gm-photo',
-    'src-gm-voice2',
-    'src-w-gangmun',
-    'src-np-voice',
-    'src-w-lodging',
-    'src-wk-voice2',
-    'src-wk-note',
+    'src-cb-dawn',
+    'src-w-carmel-guide',
+    'src-cb-photo',
+    'src-cr-photo',
+    'src-cr-voice',
+    'src-w-river',
+    'src-inn-voice',
+    'src-w-inn',
+    'src-pk-voice',
+    'src-pk-note',
     'src-w-checklist',
   ];
   if (builtInIds.includes(sourceId) || state.extraPlanIds.includes(sourceId)) {
     state.view = 'preparation';
     renderAll();
-    showToast(`“${src.title}” is already linked in Gangneung Weekend.`);
+    showToast(`“${src.title}” is already linked in Carmel this weekend.`);
     return;
   }
   const ts = nextMutationMs();
@@ -696,7 +696,7 @@ async function addSourceToPreparation(sourceId) {
   state.extraPlanIds.push(sourceId);
   meta.extraPlanMeta[sourceId] = { included: true, updatedAtMs: ts };
   state.planBanner = {
-    title: 'Added to Gangneung Weekend',
+    title: 'Added to Carmel this weekend',
     body: `Linked “${src.title}” to your preparation plan while keeping the original source anchored.`,
   };
   meta.planBannerAtMs = ts;
@@ -735,16 +735,16 @@ async function applyCorrection(sourceId) {
   };
   meta.correctionsMeta[sourceId] = { reverted: false, updatedAtMs: stamp.nowMs };
 
-  if (sourceId === 'src-gp-voice2' && nextPlace !== prevPlace) {
-    if (nextPlace === 'gangmun') {
+  if (sourceId === 'src-cb-dawn' && nextPlace !== prevPlace) {
+    if (nextPlace === 'carmelriver') {
       state.planBanner = {
         title: 'Preparation updated from your correction',
-        body: 'Reassigning your Oct 25 dawn voice note to Gangmun cleared the Gyeongpo sunrise conflict and updated Gangmun. Lodging parking, Packing, and Hyeopjae stayed untouched.',
+        body: 'Reassigning your Oct 25 dawn voice note to Carmel River State Beach cleared the Carmel Beach dawn conflict and updated the lagoon walk. Parking, Packing, and Pfeiffer Beach stayed untouched.',
       };
     } else {
       state.planBanner = {
-        title: 'Preparation restored to Gyeongpo Beach',
-        body: 'Your Oct 25 dawn voice note is linked back to Gyeongpo Beach. Saturday sunrise follows your lived recording again.',
+        title: 'Preparation restored to Carmel Beach',
+        body: 'Your Oct 25 dawn voice note is linked back to Carmel Beach. Saturday dawn follows your lived recording again.',
       };
     }
   } else {
@@ -783,7 +783,7 @@ async function revertCorrection(sourceId) {
 
 async function confirmVisitForSelected() {
   const src = state.selectedId ? getSource(state.selectedId) : null;
-  const placeId = src ? getEffectivePlaceId(src, state) : 'gyeongpo';
+  const placeId = src ? getEffectivePlaceId(src, state) : 'carmel';
   if (!placeId) return;
   const ts = nextMutationMs();
   const meta = ensureMeta();
@@ -818,10 +818,10 @@ async function confirmDeleteSource(sourceId) {
   meta.removedMeta[sourceId] = { removed: true, updatedAtMs: ts };
   state.pendingDeleteId = null;
 
-  if (sourceId === 'src-gp-voice2') {
+  if (sourceId === 'src-cb-dawn') {
     state.planBanner = {
-      title: 'Needs review in Gangneung Weekend',
-      body: 'Your Oct 25 dawn voice note was removed, leaving Saturday’s sunrise item backed only by saved reading.',
+      title: 'Needs review in Carmel this weekend',
+      body: 'Your Oct 25 dawn voice note was removed, leaving Saturday’s dawn item backed only by saved reading.',
     };
     meta.planBannerAtMs = ts;
   }
@@ -841,7 +841,7 @@ async function confirmDeleteSource(sourceId) {
       state.removedSourceIds = state.removedSourceIds.filter((id) => id !== sourceId);
       m.removedMeta[sourceId] = { removed: false, updatedAtMs: undoTs };
       state.selectedId = sourceId;
-      if (sourceId === 'src-gp-voice2') {
+      if (sourceId === 'src-cb-dawn') {
         state.planBanner = null;
         m.planBannerAtMs = undoTs;
       }
@@ -877,14 +877,14 @@ function renderNavChrome() {
     else btn.removeAttribute('aria-current');
   });
 
-  const desktopEmptyLabel = document.getElementById('desktop-empty-label');
+  const railEmptyLabel = document.getElementById('rail-empty-label');
   const mobileEmptyBtn = document.getElementById('mobile-empty-toggle');
-  desktopEmptyLabel.textContent = state.emptyWorkspace ? 'Restore Gangneung sample' : 'Start blank workspace';
-  mobileEmptyBtn.textContent = state.emptyWorkspace ? 'Restore Gangneung sample' : 'Start blank workspace';
+  railEmptyLabel.textContent = state.emptyWorkspace ? 'Restore Carmel sample' : 'Start blank workspace';
+  mobileEmptyBtn.textContent = state.emptyWorkspace ? 'Restore Carmel sample' : 'Start blank workspace';
 
-  // Desktop rail visibility
-  shellEl.classList.toggle('rail-closed', !state.desktopRailOpen);
-  railEl.hidden = !isMobileLayout() && !state.desktopRailOpen;
+  // Wide-layout rail visibility
+  shellEl.classList.toggle('rail-closed', !state.railOpen);
+  railEl.hidden = !isMobileLayout() && !state.railOpen;
   railEl.classList.toggle('is-mobile-open', state.mobileSheetOpen);
 }
 
@@ -955,8 +955,8 @@ function renderCaptureView() {
             id="memory-search-input"
             data-testid="search-input"
             value="${esc(state.searchQuery)}"
-            placeholder="Search memories…"
-            aria-label="Search memories"
+            placeholder="Search memories or ask a trip question…"
+            aria-label="Search memories or ask a trip question"
           />
           ${
             hasQuery
@@ -981,9 +981,9 @@ function renderCaptureView() {
           ? `
             <div class="search-suggestions">
               <span class="search-suggestions-label">Try:</span>
-              <button type="button" class="suggestion-chip" data-suggest="sunrise breakwater">sunrise breakwater</button>
+              <button type="button" class="suggestion-chip" data-suggest="south end">south end</button>
               <button type="button" class="suggestion-chip" data-suggest="visited beaches">visited beaches</button>
-              <button type="button" class="suggestion-chip" data-suggest="lodging parking">lodging parking</button>
+              <button type="button" class="suggestion-chip" data-suggest="parking headache">parking headache</button>
             </div>
           `
           : ''
@@ -1137,7 +1137,7 @@ function renderCaptureDrawer() {
             id="photo-caption-input"
             class="text-input"
             value="${esc(ui.photoCaption)}"
-            placeholder="e.g., Morning swell near Gyeongpo south end"
+            placeholder="e.g., Morning swell near the Carmel south end"
           />
         </div>
 
@@ -1175,7 +1175,7 @@ function renderCaptureDrawer() {
             <div class="capture-grid">
               <div class="field-group">
                 <label class="field-label" for="note-site-input">Publication or site</label>
-                <input type="text" id="note-site-input" class="text-input" value="${esc(ui.noteSite)}" placeholder="e.g., Tidewalk" />
+                <input type="text" id="note-site-input" class="text-input" value="${esc(ui.noteSite)}" placeholder="e.g., Coastal Guide" />
               </div>
               <div class="field-group">
                 <label class="field-label" for="note-url-input">Source URL (optional)</label>
@@ -1270,7 +1270,7 @@ function renderSearchResults(matches) {
             const origin = originMeta(src);
             const visit = getVisitInfo(src, state);
             const excerpt = getDisplayExcerpt(src, state);
-            const isSelected = state.selectedId === src.id && (state.desktopRailOpen || state.mobileSheetOpen);
+            const isSelected = state.selectedId === src.id && (state.railOpen || state.mobileSheetOpen);
             return `
               <article class="result-card ${src.origin === 'savedWeb' ? 'is-reading' : ''} ${isSelected ? 'is-selected' : ''}" data-testid="result-card-${esc(src.id)}">
                 <div class="result-card-top">
@@ -1318,7 +1318,7 @@ function renderRecentSection(recentRows, totalCount) {
           </p>
           <div class="rail-actions-row">
             <button type="button" class="btn btn-ink btn-sm" id="empty-open-note-btn">Write a note</button>
-            <button type="button" class="btn btn-outline btn-sm" id="empty-restore-sample-btn">Restore Gangneung sample</button>
+            <button type="button" class="btn btn-outline btn-sm" id="empty-restore-sample-btn">Restore Carmel sample</button>
           </div>
         </div>
       </section>
@@ -1338,7 +1338,7 @@ function renderRecentSection(recentRows, totalCount) {
         ${recentRows
           .map((src) => {
             const origin = originMeta(src);
-            const isSelected = state.selectedId === src.id && state.desktopRailOpen;
+            const isSelected = state.selectedId === src.id && state.railOpen;
             return `
               <button
                 type="button"
@@ -1385,7 +1385,7 @@ function renderMemoriesView() {
         <p>Your personal recordings, photos, notes, and saved reading appear here chronologically.</p>
         <div class="rail-actions-row">
           <button type="button" class="btn btn-ink btn-sm" data-jump-capture="note">Write a note</button>
-          <button type="button" class="btn btn-outline btn-sm" id="empty-restore-sample-btn">Restore Gangneung sample</button>
+          <button type="button" class="btn btn-outline btn-sm" id="empty-restore-sample-btn">Restore Carmel sample</button>
         </div>
       </div>
     `;
@@ -1485,7 +1485,7 @@ function renderMemoryRow(src) {
   const origin = originMeta(src);
   const visit = getVisitInfo(src, state);
   const excerpt = getDisplayExcerpt(src, state);
-  const isSelected = state.selectedId === src.id && state.desktopRailOpen;
+  const isSelected = state.selectedId === src.id && state.railOpen;
 
   let bodyHtml = '';
   if (src.origin === 'savedWeb') {
@@ -1577,10 +1577,10 @@ function renderPreparationView() {
         </div>
         <div class="empty-state-block" data-testid="prep-empty">
           <h2>No preparation yet</h2>
-          <p>Sample data is hidden. Add a personal record from Capture or Memories to build your own preparation items, or restore the Gangneung sample anytime.</p>
+          <p>Sample data is hidden. Add a personal record from Capture or Memories to build your own preparation items, or restore the Carmel sample anytime.</p>
           <div class="rail-actions-row">
             <button type="button" class="btn btn-ink btn-sm" data-jump-capture="note">Write a note</button>
-            <button type="button" class="btn btn-outline btn-sm" id="empty-restore-sample-btn">Restore Gangneung sample</button>
+            <button type="button" class="btn btn-outline btn-sm" id="empty-restore-sample-btn">Restore Carmel sample</button>
           </div>
         </div>
       `;
@@ -1591,7 +1591,7 @@ function renderPreparationView() {
         <span class="feed-count tnum">${personalExtras.length} personal ${personalExtras.length === 1 ? 'item' : 'items'}</span>
       </div>
       <p class="ws-view-sub">
-        Gangneung sample is hidden. Only your personal preparation links appear below.
+        The Carmel sample is hidden. Only your personal preparation links appear below.
       </p>
       <section class="prep-plan-shell" aria-label="Personal preparation" data-testid="prep-plan">
         <div class="prep-decisions">
@@ -1628,8 +1628,8 @@ function renderPreparationView() {
     `;
   }
 
-  const voice2 = getSource('src-gp-voice2');
-  const sunriseArticle = getSource('src-w-sunrise');
+  const voice2 = getSource('src-cb-dawn');
+  const sunriseArticle = getSource('src-w-carmel-guide');
 
   return `
     <div class="ws-view-head">
@@ -1655,15 +1655,15 @@ function renderPreparationView() {
         : ''
     }
 
-    <section class="prep-plan-shell" aria-label="Gangneung Weekend plan" data-testid="prep-plan">
+    <section class="prep-plan-shell" aria-label="Carmel this weekend plan" data-testid="prep-plan">
       <div class="prep-plan-header">
         <div class="prep-plan-meta">
           <span class="tnum">Sat Nov 14 – Sun Nov 15, 2026</span>
           <span class="badge badge-muted">Stored locally · this browser only</span>
         </div>
-        <h2 class="prep-plan-title">Gangneung Weekend</h2>
+        <h2 class="prep-plan-title">Carmel this weekend</h2>
         <p class="prep-plan-goal">
-          Catch sunrise on Saturday, revisit the seaside café I liked, and avoid narrow lodging parking.
+          Catch the dawn light on Saturday, walk the lagoon I liked, and book somewhere with real parking.
         </p>
       </div>
 
@@ -1686,23 +1686,23 @@ function renderPreparationView() {
                     <div class="conflict-box" data-testid="sunrise-conflict-box">
                       <p class="conflict-box-title">${icon('alert', 'sm')}<span>Your lived recording disagrees with your saved article</span></p>
                       <div class="conflict-grid">
-                        <button type="button" class="conflict-side" data-open-source="src-gp-voice2">
+                        <button type="button" class="conflict-side" data-open-source="src-cb-dawn">
                           <span class="conflict-side-label">My recording · Oct 25, 2026</span>
                           <span class="conflict-side-quote">“${esc(getDisplayExcerpt(voice2, state))}”</span>
                           <span class="conflict-side-cta">Open voice original →</span>
                         </button>
-                        <button type="button" class="conflict-side is-reading" data-open-source="src-w-sunrise">
-                          <span class="conflict-side-label">Saved reading · Tidewalk</span>
-                          <span class="conflict-side-quote">“${esc(sunriseArticle.excerpt)}”</span>
+                        <button type="button" class="conflict-side is-reading" data-open-source="src-w-carmel-guide">
+                          <span class="conflict-side-label">Saved reading · Carmel Beach Guide</span>
+                          <span class="conflict-side-quote">“${esc(sunriseArticle.articleParagraphs?.[1] || sunriseArticle.excerpt)}”</span>
                           <span class="conflict-side-cta">Open article anchor →</span>
                         </button>
                       </div>
-                      <div class="choice-row" role="group" aria-label="Choose sunrise spot basis">
+                      <div class="choice-row" role="group" aria-label="Choose dawn spot basis">
                         <button type="button" class="choice-btn" data-sunrise-choice="mine" aria-pressed="${state.sunriseChoice === 'mine'}" data-testid="choice-mine">
                           Follow my Oct 25 note (South end)
                         </button>
                         <button type="button" class="choice-btn" data-sunrise-choice="read" aria-pressed="${state.sunriseChoice === 'read'}" data-testid="choice-read">
-                          Follow saved article (North breakwater)
+                          Follow saved guide (North end by the stairs)
                         </button>
                         <button type="button" class="choice-btn" data-sunrise-choice="recheck" aria-pressed="${state.sunriseChoice === 'recheck'}" data-testid="choice-recheck">
                           Check on site
@@ -1719,7 +1719,7 @@ function renderPreparationView() {
                     (a) => `
                     <button
                       type="button"
-                      class="anchor-chip ${a.kind === 'reading' ? 'is-reading' : ''} ${state.selectedId === a.id && state.desktopRailOpen ? 'is-active' : ''}"
+                      class="anchor-chip ${a.kind === 'reading' ? 'is-reading' : ''} ${state.selectedId === a.id && state.railOpen ? 'is-active' : ''}"
                       data-open-source="${esc(a.id)}"
                     >
                       ${icon(a.kind === 'reading' ? 'book' : 'doc', 'sm')}
@@ -1777,7 +1777,7 @@ function renderPreparationView() {
     <section class="prep-later-section" aria-label="Saved for later">
       <div class="recent-head">
         <h2 class="section-micro-title">Outside this weekend · Later</h2>
-        <span class="feed-count">Untouched by Gangneung edits</span>
+        <span class="feed-count">Untouched by Carmel edits</span>
       </div>
 
       ${plan.later
@@ -1799,7 +1799,7 @@ function renderPreparationView() {
   `;
 }
 
-// ── Rendering: Desktop Source Rail & Mobile Original Sheet ──
+// ── Rendering: Wide-Layout Source Rail & Mobile Original Sheet ──
 function renderSourceRail() {
   const src = state.selectedId ? getSource(state.selectedId) : null;
 
@@ -1817,8 +1817,8 @@ function renderSourceRail() {
           !state.emptyWorkspace
             ? `
               <div class="rail-actions-row">
-                <button type="button" class="btn btn-outline btn-sm" data-open-source="src-gm-photo">Gangmun · Confirmed visit</button>
-                <button type="button" class="btn btn-outline btn-sm" data-open-source="src-w-sunrise">Tidewalk · Saved reading</button>
+                <button type="button" class="btn btn-outline btn-sm" data-open-source="src-cr-photo">Carmel River State Beach · Confirmed visit</button>
+                <button type="button" class="btn btn-outline btn-sm" data-open-source="src-w-carmel-guide">Carmel Beach Guide · Saved reading</button>
               </div>
             `
             : ''
@@ -1883,7 +1883,7 @@ function renderSourceRail() {
           : `<div class="notice-bar">${icon('camera')}<span>Original local photo file is unavailable in this browser context.</span></div>`
       }
       <p class="passage-serif" style="margin: 0; font-size: 15.5px;">${esc(displayExcerpt)}</p>
-      ${src.gpsInside ? '<p class="stage-rule-note">EXIF GPS lies inside Gyeongpo Beach polygon (evidence only, not auto-confirmed visit).</p>' : ''}
+      ${src.gpsInside ? '<p class="stage-rule-note">EXIF GPS lies inside the Carmel Beach area (evidence only, not auto-confirmed visit).</p>' : ''}
     `;
   } else if (src.kind === 'video') {
     originalBody = `
@@ -2023,18 +2023,18 @@ function renderSourceRail() {
       <div class="rail-correction-box" data-testid="correction-editor">
         <div style="font-size: 13.5px; font-weight: 700; color: var(--ink);">Correct this memory (original stays intact)</div>
         ${
-          src.overlapsNeighbor || src.placeId === 'gyeongpo' || src.id === 'src-gp-voice2'
+          src.overlapsNeighbor || src.placeId === 'carmel' || src.id === 'src-cb-dawn'
             ? `
               <div class="field-group">
                 <label class="field-label" for="corr-place-select">Place link</label>
                 <select id="corr-place-select" class="select-input" data-testid="corr-place-select">
-                  <option value="gyeongpo" ${ui.correctionDraftPlace === 'gyeongpo' ? 'selected' : ''}>Gyeongpo Beach · Gangneung</option>
-                  <option value="gangmun" ${ui.correctionDraftPlace === 'gangmun' ? 'selected' : ''}>Gangmun Beach · Gangneung</option>
-                  <option value="sokcho" ${ui.correctionDraftPlace === 'sokcho' ? 'selected' : ''}>Sokcho Beach · Sokcho</option>
+                  <option value="carmel" ${ui.correctionDraftPlace === 'carmel' ? 'selected' : ''}>Carmel Beach · Carmel-by-the-Sea</option>
+                  <option value="carmelriver" ${ui.correctionDraftPlace === 'carmelriver' ? 'selected' : ''}>Carmel River State Beach · Carmel</option>
+                  <option value="asilomar" ${ui.correctionDraftPlace === 'asilomar' ? 'selected' : ''}>Asilomar State Beach · Pacific Grove</option>
                 </select>
                 ${
-                  src.id === 'src-gp-voice2'
-                    ? '<span class="capture-honest-note">Reassigning this dawn recording to Gangmun clears the Gyeongpo sunrise conflict in Preparation.</span>'
+                  src.id === 'src-cb-dawn'
+                    ? '<span class="capture-honest-note">Reassigning this dawn recording to Carmel River State Beach clears the Carmel Beach dawn conflict in Preparation.</span>'
                     : ''
                 }
               </div>
@@ -2145,7 +2145,7 @@ function renderModal() {
       .filter((d) => ui.shareSelected[d.id] !== false)
       .map((d) => `- ${d.slot}: ${d.title}\n  Basis: ${d.why}`);
     const previewText = [
-      'Gangneung Weekend (Sat Nov 14 – Sun Nov 15, 2026)',
+      'Carmel this weekend (Sat Nov 14 – Sun Nov 15, 2026)',
       '',
       ...(chosenLines.length ? chosenLines : ['(No items selected)']),
       '',
@@ -2230,7 +2230,7 @@ function wireStaticControls() {
 
   const closeOptionMenus = () => {
     document.getElementById('mobile-options-menu')?.removeAttribute('open');
-    document.getElementById('desktop-options-menu')?.removeAttribute('open');
+    document.getElementById('rail-options-menu')?.removeAttribute('open');
   };
 
   const toggleEmpty = async () => {
@@ -2242,7 +2242,7 @@ function wireStaticControls() {
     state.captureDrawer = null;
     if (state.emptyWorkspace && !isSourceVisible(state.selectedId ? getSource(state.selectedId) : null)) {
       state.selectedId = null;
-      state.desktopRailOpen = false;
+      state.railOpen = false;
       state.mobileSheetOpen = false;
     }
     const saved = await persistState();
@@ -2250,8 +2250,8 @@ function wireStaticControls() {
     if (saved.ok) {
       showToast(
         state.emptyWorkspace
-          ? 'Gangneung sample hidden. Your personal records stay here.'
-          : 'Restored Gangneung weekend sample.'
+          ? 'Carmel sample hidden. Your personal records stay here.'
+          : 'Restored the Carmel weekend sample.'
       );
     }
   };
@@ -2261,13 +2261,13 @@ function wireStaticControls() {
     stopVoiceHardware();
     const res = await storage.resetSample(state, createInitialState);
     state.selectedId = null;
-    state.desktopRailOpen = false;
+    state.railOpen = false;
     state.mobileSheetOpen = false;
     state.searchQuery = '';
     state.captureDrawer = null;
     document.body.style.overflow = '';
     if (!res.ok && res.error) {
-      ui.storageError = `Reset Gangneung sample in this tab, but could not update browser storage (${res.error}).`;
+      ui.storageError = `Reset the Carmel sample in this tab, but could not update browser storage (${res.error}).`;
     } else {
       ui.storageError = '';
     }
@@ -2277,12 +2277,12 @@ function wireStaticControls() {
     renderAll();
     showToast(
       res.ok
-        ? 'Gangneung weekend sample reset. Your saved records remain intact.'
+        ? 'Carmel weekend sample reset. Your saved records remain intact.'
         : `Sample reset in tab only (${res.error})`
     );
   };
 
-  document.getElementById('desktop-empty-toggle').addEventListener('click', toggleEmpty);
+  document.getElementById('rail-empty-toggle').addEventListener('click', toggleEmpty);
   document.getElementById('mobile-empty-toggle').addEventListener('click', toggleEmpty);
   document.getElementById('reset-sample-btn').addEventListener('click', resetSample);
   document.getElementById('mobile-reset-sample-btn')?.addEventListener('click', resetSample);
@@ -2406,7 +2406,7 @@ canvasEl.addEventListener('click', (e) => {
     if (!state.selectedId) state.selectedId = activeSources()[0]?.id || null;
     persistState().then((saved) => {
       renderAll();
-      if (saved.ok) showToast('Restored Gangneung weekend sample.');
+      if (saved.ok) showToast('Restored the Carmel weekend sample.');
     });
     return;
   }
@@ -2438,12 +2438,12 @@ canvasEl.addEventListener('click', (e) => {
     state.sunriseChoice = target.dataset.sunriseChoice;
     meta.sunriseChoiceAtMs = ts;
     state.planBanner = {
-      title: 'Saturday sunrise plan updated',
+      title: 'Saturday dawn plan updated',
       body:
         state.sunriseChoice === 'mine'
-          ? 'Following your Oct 25 dawn recording (Gyeongpo South End). Tidewalk remains linked for reference.'
+          ? 'Following your Oct 25 dawn recording (south end). The Carmel Beach Guide remains linked for reference.'
           : state.sunriseChoice === 'read'
-            ? 'Following the saved Tidewalk article (North Breakwater). Your Oct 25 dawn recording remains unchanged.'
+            ? 'Following the saved Carmel Beach Guide (north end by the stairs). Your Oct 25 dawn recording remains unchanged.'
             : 'Left open to check on site at 6:30 a.m. Both originals remain linked.',
     };
     meta.planBannerAtMs = ts;
@@ -2564,7 +2564,7 @@ railContentEl.addEventListener('click', (e) => {
     ui.editingCorrection = !ui.editingCorrection;
     if (ui.editingCorrection) {
       ui.correctionDraftText = getDisplayExcerpt(src, state);
-      ui.correctionDraftPlace = getEffectivePlaceId(src, state) || 'gyeongpo';
+      ui.correctionDraftPlace = getEffectivePlaceId(src, state) || 'carmel';
     }
     renderSourceRail();
     return;
@@ -2664,13 +2664,30 @@ function bootFromQuery() {
       state.mobileSheetOpen = true;
       document.body.style.overflow = 'hidden';
     } else {
-      state.desktopRailOpen = true;
+      state.railOpen = true;
     }
   } else {
     state.selectedId = null;
-    state.desktopRailOpen = false;
+    state.railOpen = false;
     state.mobileSheetOpen = false;
   }
+}
+
+// Shared site header menu (#nav-menu): close on link choice, outside click, or Escape.
+function wireSiteNavMenu() {
+  const navMenu = document.getElementById('nav-menu');
+  if (!navMenu) return;
+  navMenu.addEventListener('click', (e) => {
+    if (e.target.closest('a')) navMenu.removeAttribute('open');
+  });
+  document.addEventListener('click', (e) => {
+    if (navMenu.open && !navMenu.contains(e.target)) navMenu.removeAttribute('open');
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !navMenu.open) return;
+    navMenu.removeAttribute('open');
+    navMenu.querySelector('summary')?.focus();
+  });
 }
 
 // Hydrate localStorage synchronously on boot so reload + immediate clicks never race.
@@ -2680,13 +2697,14 @@ function boot() {
   Object.assign(state, loaded.state);
 
   if (!loaded.persistence.stateStorage) {
-    const deskNote = document.getElementById('desktop-storage-note');
+    const railNote = document.getElementById('rail-storage-note');
     const mobNote = document.getElementById('mobile-storage-note');
-    if (deskNote) deskNote.textContent = 'Tab-only · storage blocked';
+    if (railNote) railNote.textContent = 'Tab-only · storage blocked';
     if (mobNote) mobNote.textContent = 'Tab-only · browser storage unavailable';
   }
 
   wireStaticControls();
+  wireSiteNavMenu();
   bootFromQuery();
   renderAll();
   if (loaded.warning) {
@@ -2701,7 +2719,7 @@ function boot() {
     if (synced.changed) {
       if (state.selectedId && !isSourceVisible(getSource(state.selectedId))) {
         state.selectedId = null;
-        state.desktopRailOpen = false;
+        state.railOpen = false;
         state.mobileSheetOpen = false;
       }
       renderAll();
@@ -2719,7 +2737,6 @@ function boot() {
       document.documentElement.dataset.workspaceReady = 'true';
     });
 }
-
 
 async function importChromeReading() {
   const ticket = pendingChromeReading;
@@ -2799,7 +2816,7 @@ function refreshJudgeInstallation() {
       railHeaderTitleEl.textContent = 'Original source';
       download.hidden = browser !== 'ready' || !html.hasAttribute('data-judge-package');
       status.textContent = browser === 'needs-update' ? 'Update Google Chrome to version 157 or later.'
-        : browser === 'unsupported' ? 'Open the review link in desktop Google Chrome.'
+        : browser === 'unsupported' ? 'Open the review link in Google Chrome.'
         : download.hidden ? 'This Chrome profile needs the Memoed judge release. The download is unavailable.'
         : 'Install the Memoed judge release in this Chrome profile to continue.';
       return false;
@@ -2816,6 +2833,7 @@ if (judgeWorkspace) {
   document.getElementById('judge-preview-excerpt').textContent = CARMEL_GUIDE_PREVIEW.excerpt;
   document.getElementById('judge-preview-question').textContent = sampleQuestion;
   document.querySelectorAll('[data-brand-mark]').forEach(el => { el.innerHTML = BRAND_MARK_SVG; });
+  wireSiteNavMenu();
   document.getElementById('judge-recheck').addEventListener('click', () => location.reload());
   window.addEventListener('focus', () => void refreshJudgeInstallation());
   document.addEventListener('visibilitychange', () => {

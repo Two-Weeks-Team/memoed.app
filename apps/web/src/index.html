@@ -3,18 +3,21 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="Memoed links answers to your saved originals. Its Firebase AI Logic paths use on-device models and cloud inference with consent." />
-    <title>Memoed — Say it once. Find it later.</title>
+    <title>Memoed — Say it once. Prove it later.</title>
+    <meta
+      name="description"
+      content="Memoed keeps what you lived apart from what you only read, and proves every answer against your unmodified original. Built on Firebase AI Logic for Android, iOS, the Chrome Extension and the Web."
+    />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/shared-chrome.css" />
     <link rel="stylesheet" href="/landing.css" />
   </head>
-  <body>
+  <body class="landing-body">
     <a class="skip-link" href="#main">Skip to content</a>
 
-    <!-- Top Navigation -->
-    <header class="site-header">
+    <header class="site-header" data-testid="site-header">
       <div class="header-inner">
-        <a class="brand" href="#hero" aria-label="Memoed home">
+        <a class="brand" href="/" aria-label="Memoed home">
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 100 100" fill="currentColor">
               <path d="M9.5,24.8 C14,24.3 18.4,23 22.2,21.2 V77.5 H9.5 Z" />
@@ -25,550 +28,657 @@
           <span>Memoed</span>
         </a>
 
-        <nav class="chapter-nav" aria-label="Page chapters">
-          <a href="#capture">Capture</a>
-          <a href="#memory">Memory</a>
-          <a href="#preparation">Preparation</a>
+        <nav class="site-nav" aria-label="Sections">
+          <a href="/#capture">Capture</a>
+          <a href="/#memory">Memory</a>
+          <a href="/#preparation">Preparation</a>
+          <a href="/#hybrid">Hybrid AI</a>
         </nav>
 
         <div class="header-actions">
-          <a class="header-cta header-cta-preview" href="/workspace/?view=capture" data-testid="header-workspace-cta">
-            Open Preview
-          </a>
-          <a class="header-cta header-cta-judge" href="/for-judge/">
-            For judge
-          </a>
+          <a class="header-btn header-btn-primary" href="/workspace/?view=capture" data-testid="header-workspace-cta">Preview</a>
+          <a class="header-btn header-btn-secondary" href="/for-judge/" data-testid="nav-for-judges">For Judges</a>
+          <details class="nav-menu" id="nav-menu">
+            <summary aria-label="Open navigation menu"><span aria-hidden="true"></span>Menu</summary>
+            <div class="nav-menu-panel">
+              <a href="/#capture">Capture</a>
+              <a href="/#memory">Memory</a>
+              <a href="/#preparation">Preparation</a>
+              <a href="/#hybrid">Hybrid AI</a>
+              <hr />
+              <a href="/workspace/?view=capture">Preview</a>
+              <a href="/for-judge/">For Judges</a>
+            </div>
+          </details>
         </div>
       </div>
     </header>
 
     <main id="main">
-      <!-- =================================================================
-           CHAPTER 1 — UNIFIED HERO: Full-bleed coastal photograph with live voice-synced typography
-           ================================================================= -->
-      <section class="ch-hero" id="hero" aria-labelledby="hero-title">
-        <audio
-          id="vm-audio"
-          preload="none"
-          data-audio-src="/assets/audio/gangmun-voice.wav"
-          data-cues-src="/assets/audio/gangmun-cues.json"
-        ></audio>
+      <!-- ============================================================
+           HERO — editorial headline + click-to-play 4K film facade
+           ============================================================ -->
+      <section class="hero" id="hero" aria-labelledby="hero-title">
+        <div class="wrap hero-wrap">
+          <p class="hero-pill" data-testid="hero-pill">
+            <svg class="firebase-flame" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="#FFA000" d="M3.89 15.672 6.255.461A.542.542 0 0 1 7.27.288l2.543 4.771z" />
+              <path fill="#F57C00" d="M14.3 7.147 12.48 3.665a.542.542 0 0 0-.96 0L3.53 17.984z" />
+              <path fill="#FFCA28" d="m20.684 19.364-2.25-14a.54.54 0 0 0-.919-.295L3.316 19.365l7.856 4.427a1.621 1.621 0 0 0 1.588 0z" />
+            </svg>
+            <span><strong>Firebase AI Logic</strong> <span class="pill-dot">·</span> On-device first. Cloud with consent.</span>
+          </p>
 
-        <div class="hero-wrap">
-          <div
-            class="hero-canvas"
-            id="vm-stage"
-            data-state="looping"
-            data-phase="listening"
-            data-testid="motion-stage"
-          >
-            <!-- Editorial coastal speaker backdrop (face & phone hand stay unobstructed on right) -->
-            <div class="hero-media">
-              <img
-                class="hero-img"
-                src="/assets/images/voice-coast.webp"
-                alt="Woman speaking a brief voice memo beside an open coastal café window"
-              />
-              <div class="hero-scrim" aria-hidden="true"></div>
+          <h1 class="hero-title" id="hero-title">
+            Say it once.
+            <em>Prove it later.</em>
+          </h1>
 
-              <!-- Live voice progress underline synced across the photo edge -->
-              <div class="photo-live-bar" aria-hidden="true">
-                <span class="photo-live-fill" id="vm-photo-fill"></span>
-              </div>
-            </div>
+          <p class="hero-lede">
+            Memoed keeps what you <span class="mark-lived">lived</span>—voice notes, photos, notes—apart
+            from what you only <span class="mark-reading">read</span> on the web. Ask in plain English, and
+            every answer is proven against your unmodified original.
+          </p>
 
-            <!-- Live Typography & Interactive Voice Performance right on the hero canvas -->
-            <div class="hero-content">
-              <div class="hero-top-copy">
-                <p class="hero-firebase">
-                  <a href="https://github.com/Two-Weeks-Team/memoed.app#on-device-and-in-the-cloud-with-firebase-ai-logic">Firebase AI Logic</a>
-                  <span>On-device first. Cloud with consent.</span>
-                </p>
-                <h1 class="hero-title" id="hero-title">
-                  Say it once.<br />
-                  <em>Find it later.</em>
-                </h1>
-                <p class="hero-intro">Keep voice notes, photos, and highlights with their sources.</p>
-
-                <!-- Mutually clear, always-visible Sound & Motion controls -->
-                <div class="hero-controls" role="group" aria-label="Voice and motion controls">
-                  <button
-                    type="button"
-                    class="btn-voice"
-                    id="vm-play-btn"
-                    aria-pressed="false"
-                    data-testid="hero-play-voice"
-                  >
-                    <span class="btn-glyph" id="vm-play-icon" aria-hidden="true">▶</span>
-                    <span id="vm-play-label">Play demo</span>
-                    <span class="btn-time tnum" id="vm-play-time">0:04</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    class="btn-motion"
-                    id="vm-motion-toggle"
-                    aria-pressed="true"
-                    data-testid="hero-toggle-motion"
-                  >
-                    <span class="btn-glyph" id="vm-motion-icon" aria-hidden="true">❚❚</span>
-                    <span id="vm-motion-label">Pause</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    class="btn-icon"
-                    id="vm-motion-replay"
-                    aria-label="Replay motion"
-                    title="Replay motion"
-                    data-testid="hero-replay-motion"
-                  >
-                    ↻
-                  </button>
-
-                  <button
-                    type="button"
-                    class="btn-step"
-                    id="vm-motion-step"
-                    data-testid="hero-step-motion"
-                  >
-                    Step →
-                  </button>
-                </div>
-                <span class="sr-only" id="vm-status-note" aria-live="polite">
-                  Silent motion loop. Press Play demo to hear the recording.
-                </span>
-              </div>
-
-              <!-- Live Voice-to-Preparation Performance right inside the hero frame -->
-              <div class="live-stage" id="vm-live-stage">
-                <div class="wave-row">
-                  <div
-                    class="wave-track"
-                    id="vm-wave-track"
-                    role="slider"
-                    tabindex="0"
-                    aria-label="Voice memo timeline"
-                    aria-valuemin="0"
-                    aria-valuemax="3.76"
-                    aria-valuenow="0"
-                    data-testid="motion-waveform"
-                  >
-                    <div class="wave-bars" id="vm-wave-bars" aria-hidden="true"></div>
-                    <div class="wave-playhead" id="vm-playhead" aria-hidden="true"></div>
-                  </div>
-                  <span class="wave-clock tnum" id="vm-theater-clock">0:00 / 0:04</span>
-                </div>
-
-                <!-- Spoken original (intact) -->
-                <p class="spoken-line" id="vm-transcript" data-testid="motion-transcript"></p>
-
-                <!-- Clear air space for the flying word -->
-                <div class="flight-gap" aria-hidden="true"></div>
-
-                <!-- Derived Next Weekend arrival -->
-                <div
-                  class="prep-arrival"
-                  id="vm-prep-dock"
-                  data-landed="false"
-                  data-testid="motion-prep-dock"
-                >
-                  <span class="arrival-when">Next weekend</span>
-                  <p class="arrival-task">
-                    <span class="arrival-prefix">Pack a</span>
-                    <span
-                      class="arrival-word"
-                      id="vm-prep-notebook"
-                      data-testid="motion-prep-notebook"
-                    >notebook</span>
-                  </p>
-                </div>
-
-                <!-- Single flying typographic copy of "notebook" -->
-                <span
-                  class="fly-word"
-                  id="vm-fly-word"
-                  data-flying="false"
-                  aria-hidden="true"
-                  data-testid="motion-fly-word"
-                >notebook</span>
-              </div>
-            </div>
+          <div class="hero-ctas">
+            <a class="btn btn-ink" href="https://youtu.be/QgEnE1_rjAY" id="hero-watch" data-testid="hero-watch-film">
+              <span class="btn-play" aria-hidden="true"></span>
+              Watch 2:50 4K Demo
+            </a>
+            <a class="btn btn-line" href="https://memoed.app/demo/" data-testid="hero-live-demo">Try Live Demo</a>
+            <a class="btn btn-line" href="/workspace/?view=capture" data-testid="hero-open-workspace">Open Workspace</a>
           </div>
+
+          <figure class="film hero-film" id="film" data-state="poster" data-testid="film-facade">
+            <div class="film-frame" id="film-frame">
+              <button type="button" class="film-play" id="film-play" data-testid="film-play" aria-label="Play the 2 minute 50 second Memoed demo film from YouTube">
+                <img
+                  class="film-poster"
+                  src="/assets/images/hero-video-poster.webp"
+                  width="1600"
+                  height="900"
+                  alt="Presenter on a couch with the caption: so we built Memoed on Firebase AI Logic to prove every answer."
+                />
+                <span class="film-shade" aria-hidden="true"></span>
+                <span class="film-cta-pill" aria-hidden="true">
+                  <span class="film-cta-icon"></span>
+                  <span class="film-cta-label">Play demo film</span>
+                  <span class="film-cta-time">2:50</span>
+                </span>
+                <span class="film-meta-pill" aria-hidden="true">4K<span class="film-meta-long"> · #BuildHybridAI 2026</span></span>
+              </button>
+            </div>
+            <figcaption class="film-caption">
+              <span>Every app screen in the film is real, working code. Plays from YouTube (privacy-enhanced mode) only after you press play.</span>
+              <a href="https://youtu.be/QgEnE1_rjAY" rel="noopener" data-testid="film-youtube-link">Watch on YouTube ↗</a>
+            </figcaption>
+          </figure>
+
+          <ul class="surface-strip" aria-label="Qualifying surfaces">
+            <li><strong>Android</strong><span>Gemini Nano 4 · AICore</span></li>
+            <li><strong>iOS</strong><span>Apple Foundation Models · iOS 27+</span></li>
+            <li><strong>Chrome Extension</strong><span>Built-in AI · Side Panel</span></li>
+            <li><strong>Web</strong><span>Local workspace · WASM core</span></li>
+          </ul>
         </div>
       </section>
 
-      <!-- =================================================================
-           CHAPTER 2 — CAPTURE & CHROME HIGHLIGHTER (Deep Forest-Ink Chapter)
-           Starts FRESH (empty side panel) and saves the EXACT dragged text!
-           ================================================================= -->
-      <section class="ch-capture reveal" id="capture" aria-labelledby="capture-title">
-        <div class="ch-inner">
-          <div class="capture-head">
-            <h2 class="ch-title is-light" id="capture-title">
-              Keep what you lived.<br />
-              <em>Clip what you read.</em>
-            </h2>
-
-            <div class="modality-tabs" role="tablist" aria-label="Capture modalities">
-              <button
-                type="button"
-                class="mod-tab"
-                role="tab"
-                aria-selected="true"
-                data-modality="chrome"
-                data-testid="mod-tab-chrome"
-              >
-                Chrome highlighter
-              </button>
-              <button
-                type="button"
-                class="mod-tab"
-                role="tab"
-                aria-selected="false"
-                data-modality="voice"
-                data-testid="mod-tab-voice"
-              >
-                Voice
-              </button>
-              <button
-                type="button"
-                class="mod-tab"
-                role="tab"
-                aria-selected="false"
-                data-modality="photo"
-                data-testid="mod-tab-photo"
-              >
-                Photo
-              </button>
-              <button
-                type="button"
-                class="mod-tab"
-                role="tab"
-                aria-selected="false"
-                data-modality="note"
-                data-testid="mod-tab-note"
-              >
-                Note
-              </button>
-            </div>
+      <!-- ============================================================
+           01 CAPTURE — Carmel Beach Guide highlighter in one Chrome frame
+           ============================================================ -->
+      <section class="chapter chapter-capture" id="capture" aria-labelledby="capture-title">
+        <div class="wrap">
+          <div class="chapter-head">
+            <p class="eyebrow"><span>01</span>Capture</p>
+            <h2 class="chapter-title" id="capture-title">Keep what you lived. <em>Clip what you read.</em></h2>
+            <p class="chapter-lede">
+              What you record yourself is <span class="tag tag-lived">Your record</span>. What you clip in
+              Chrome is <span class="tag tag-reading">Saved reading</span>. Memoed never blurs the two.
+            </p>
           </div>
 
-          <!-- Chrome Highlighter: Drag ANY text (or tap a sentence on touch/keyboard) -> Save -> Appears in fresh side panel -->
-          <div class="chrome-demo" id="cap-panel-chrome" data-testid="chrome-highlighter-demo">
-            <div class="browser-sheet">
-              <div class="browser-bar">
-                <span class="browser-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-                <span class="browser-url">tidewalk.example/gyeongpo-sunrise</span>
-              </div>
+          <div class="mod-tabs" role="tablist" aria-label="Capture modalities">
+            <button type="button" class="mod-tab" role="tab" id="tab-chrome" aria-selected="true" aria-controls="cap-panel-chrome" data-modality="chrome" data-testid="mod-tab-chrome">Chrome<span class="hide-sm"> highlighter</span></button>
+            <button type="button" class="mod-tab" role="tab" id="tab-voice" aria-selected="false" aria-controls="cap-panel-other" data-modality="voice" data-testid="mod-tab-voice">Voice</button>
+            <button type="button" class="mod-tab" role="tab" id="tab-photo" aria-selected="false" aria-controls="cap-panel-other" data-modality="photo" data-testid="mod-tab-photo">Photo</button>
+            <button type="button" class="mod-tab" role="tab" id="tab-note" aria-selected="false" aria-controls="cap-panel-other" data-modality="note" data-testid="mod-tab-note">Note</button>
+          </div>
 
-              <div class="article-hero-img">
-                <img
-                  src="/media/web/sunrise.jpg"
-                  alt="Sunrise over wide East Sea shoreline and breakwater"
-                />
-              </div>
+          <div class="chrome-window" id="cap-panel-chrome" role="tabpanel" aria-labelledby="tab-chrome" data-testid="chrome-highlighter-demo">
+            <div class="chrome-tabbar" aria-hidden="true">
+              <span class="chrome-traffic-lights"><i class="tl-close"></i><i class="tl-min"></i><i class="tl-max"></i></span>
+              <span class="chrome-tab is-active">
+                <svg class="chrome-favicon" viewBox="0 0 16 16" fill="none">
+                  <circle cx="8" cy="8" r="7" fill="#264dae" />
+                  <path d="M2.4 9.4c1.3-1 2.5-1 3.8 0s2.5 1 3.8 0 2.5-1 3.8 0" stroke="#fff" stroke-width="1.3" stroke-linecap="round" />
+                  <path d="M3.6 6.3c1-.7 2-.7 3 0s2 .7 3 0 2-.7 3 0" stroke="#cfe0ff" stroke-width="1.1" stroke-linecap="round" />
+                </svg>
+                <span class="chrome-tab-title">Carmel Beach Guide</span>
+                <svg class="chrome-tab-close" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></svg>
+              </span>
+              <span class="chrome-tab chrome-tab-inactive">
+                <svg class="chrome-favicon" viewBox="0 0 16 16" fill="none"><rect x="2" y="2" width="12" height="12" rx="3" fill="#d9d5cb" /><path d="M5 6h6M5 8.5h6M5 11h4" stroke="#8a8f88" stroke-width="1.1" stroke-linecap="round" /></svg>
+                <span class="chrome-tab-title">Monterey Coast · Notes</span>
+              </span>
+              <svg class="chrome-newtab" viewBox="0 0 14 14"><path d="M7 2.5v9M2.5 7h9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
+            </div>
 
-              <div class="article-body" id="chrome-article-body">
-                <h3 class="article-title">Gyeongpo sunrise without the crowd</h3>
+            <div class="chrome-toolbar">
+              <span class="chrome-nav-btns" aria-hidden="true">
+                <span class="chrome-nav-btn"><svg viewBox="0 0 16 16"><path d="M13 8H3.5M7.5 3.5 3 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg></span>
+                <span class="chrome-nav-btn is-disabled"><svg viewBox="0 0 16 16"><path d="M3 8h9.5M8.5 3.5 13 8l-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg></span>
+                <span class="chrome-nav-btn"><svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.8v2.9h-2.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg></span>
+              </span>
+              <div class="chrome-omnibox">
+                <svg class="chrome-lock" viewBox="0 0 12 12" aria-hidden="true"><rect x="2.3" y="5.2" width="7.4" height="5.3" rx="1.2" fill="currentColor" /><path d="M4 5.2V3.9a2 2 0 0 1 4 0v1.3" fill="none" stroke="currentColor" stroke-width="1.2" /></svg>
+                <span class="browser-url" data-testid="browser-url">coastalguide.example/carmel-beach-guide</span>
+                <svg class="chrome-star" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2l1.75 3.6 3.95.55-2.86 2.78.68 3.93L8 11.2l-3.52 1.86.68-3.93L2.3 6.35l3.95-.55z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" /></svg>
+              </div>
+              <span class="chrome-ext-actions" aria-hidden="true">
+                <span class="chrome-ext chrome-ext-memoed" title="Memoed extension pinned">
+                  <svg viewBox="0 0 100 100" fill="currentColor">
+                    <path d="M9.5,24.8 C14,24.3 18.4,23 22.2,21.2 V77.5 H9.5 Z" />
+                    <path d="M26.2,34.4 C30.4,25.4 36.6,21.8 43.6,21.8 C51.6,21.8 56.3,27.2 56.3,37.4 V77.5 H43.6 V38.6 C43.6,32.6 41,29.4 36.4,29.4 C32,29.4 28.6,32.8 26.2,39.4 Z" />
+                    <path d="M60.3,34.4 C64.5,25.4 70.7,21.8 77.7,21.8 C85.7,21.8 90.5,27.2 90.5,37.4 V77.5 H77.8 V38.6 C77.8,32.6 75.2,29.4 70.6,29.4 C66.2,29.4 62.8,32.8 60.3,39.4 Z" />
+                  </svg>
+                </span>
+                <span class="chrome-ext chrome-ext-panel" title="Side panel open">
+                  <svg viewBox="0 0 16 16"><rect x="2" y="2.75" width="12" height="10.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M9.6 2.75v10.5" stroke="currentColor" stroke-width="1.4" /><rect x="9.6" y="2.75" width="4.4" height="10.5" rx="1" fill="currentColor" opacity="0.28" /></svg>
+                </span>
+                <span class="chrome-ext chrome-ext-more"><svg viewBox="0 0 16 16"><circle cx="8" cy="3.5" r="1.25" fill="currentColor" /><circle cx="8" cy="8" r="1.25" fill="currentColor" /><circle cx="8" cy="12.5" r="1.25" fill="currentColor" /></svg></span>
+              </span>
+            </div>
+
+            <div class="chrome-viewport">
+              <article class="article" id="chrome-article-body">
+                <figure class="article-media">
+                  <img src="/assets/images/carmel-beach-dawn.webp" width="1376" height="768" alt="Soft dawn light over Carmel Beach, with gentle surf, pale sand and wind-shaped cypress trees on the bluff" />
+                  <figcaption>Carmel Beach looking north along Scenic Road at first light.</figcaption>
+                </figure>
+                <p class="article-kicker">Coastal Guide · Monterey Peninsula</p>
+                <h3 class="article-title">Carmel Beach Guide</h3>
 
                 <p class="article-p" data-para="¶1">
-                  Most first-time visitors to Gangneung head straight for the central boardwalk in
-                  front of the pine forest, arriving ten minutes before sunrise.
+                  <span class="tap-sentence" role="button" tabindex="0" aria-pressed="false" data-sentence="s0" data-para="¶1" data-testid="clip-sentence-s0">Carmel Beach is a scenic white-sand cove along Scenic Road, known for morning walks.</span>
+                  Cypress trees frame the bluff, and the sand stays soft all the way to the waterline.
                 </p>
 
                 <p class="article-p" data-para="¶2">
-                  In mid-November the sun rises around 7:00 a.m. at Gyeongpo Beach; the sky begins
-                  to shift from slate to pale apricot about thirty minutes earlier, and
-                  <span
-                    class="tap-sentence is-selected"
-                    role="button"
-                    tabindex="0"
-                    aria-pressed="true"
-                    data-sentence="s1"
-                    data-para="¶2"
-                    data-testid="clip-sentence-s1"
-                  >the breakwater at the north end stays quieter than the pine-grove boardwalk.</span>
+                  Most visitors arrive at the foot of Ocean Avenue.
+                  <span class="tap-sentence is-selected" role="button" tabindex="0" aria-pressed="true" data-sentence="s1" data-para="¶2" data-testid="clip-sentence-s1">At first light, the north end by the stairs is the classic spot for photographers.</span>
                 </p>
 
                 <p class="article-p" data-para="¶3">
-                  By 6:25 a.m. the sea breeze off the breakwater feels sharper than the town
-                  forecast.
-                  <span
-                    class="tap-sentence"
-                    role="button"
-                    tabindex="0"
-                    aria-pressed="false"
-                    data-sentence="s2"
-                    data-para="¶3"
-                    data-testid="clip-sentence-s2"
-                  >The north public lot is the closest place to park, and a five-minute walk brings you straight onto the wet sand.</span>
+                  Parking on Scenic Road is limited to a few hours and fills early on weekends.
+                  <span class="tap-sentence" role="button" tabindex="0" aria-pressed="false" data-sentence="s2" data-para="¶3" data-testid="clip-sentence-s2">The small lot at the end of Ocean Avenue is the closest place to park.</span>
                 </p>
 
                 <div class="clip-toolbar">
-                  <button
-                    type="button"
-                    class="clip-save-btn"
-                    id="clip-save-btn"
-                    data-testid="clip-save-btn"
-                  >
-                    Save highlight
+                  <button type="button" class="clip-save" id="clip-save-btn" data-testid="clip-save-btn">
+                    <span class="clip-save-mark" aria-hidden="true">
+                      <svg viewBox="0 0 100 100" fill="currentColor">
+                        <path d="M9.5,24.8 C14,24.3 18.4,23 22.2,21.2 V77.5 H9.5 Z" />
+                        <path d="M26.2,34.4 C30.4,25.4 36.6,21.8 43.6,21.8 C51.6,21.8 56.3,27.2 56.3,37.4 V77.5 H43.6 V38.6 C43.6,32.6 41,29.4 36.4,29.4 C32,29.4 28.6,32.8 26.2,39.4 Z" />
+                        <path d="M60.3,34.4 C64.5,25.4 70.7,21.8 77.7,21.8 C85.7,21.8 90.5,27.2 90.5,37.4 V77.5 H77.8 V38.6 C77.8,32.6 75.2,29.4 70.6,29.4 C66.2,29.4 62.8,32.8 60.3,39.4 Z" />
+                      </svg>
+                    </span>
+                    Save to Memoed
                   </button>
-                  <span class="clip-selection-preview" id="clip-selection-preview" aria-live="polite">
-                    Drag any phrase, or tap a line to clip
+                  <span class="clip-preview" id="clip-selection-preview" aria-live="polite">Drag any phrase, or tap a line to select it.</span>
+                </div>
+              </article>
+
+              <aside class="side-panel" id="clip-panel" data-has-clips="false" aria-label="Memoed side panel" data-testid="clip-panel">
+                <div class="side-head">
+                  <span class="side-brand">
+                    <span class="side-mark" aria-hidden="true">
+                      <svg viewBox="0 0 100 100" fill="currentColor">
+                        <path d="M9.5,24.8 C14,24.3 18.4,23 22.2,21.2 V77.5 H9.5 Z" />
+                        <path d="M26.2,34.4 C30.4,25.4 36.6,21.8 43.6,21.8 C51.6,21.8 56.3,27.2 56.3,37.4 V77.5 H43.6 V38.6 C43.6,32.6 41,29.4 36.4,29.4 C32,29.4 28.6,32.8 26.2,39.4 Z" />
+                        <path d="M60.3,34.4 C64.5,25.4 70.7,21.8 77.7,21.8 C85.7,21.8 90.5,27.2 90.5,37.4 V77.5 H77.8 V38.6 C77.8,32.6 75.2,29.4 70.6,29.4 C66.2,29.4 62.8,32.8 60.3,39.4 Z" />
+                      </svg>
+                    </span>
+                    Memoed
+                    <span class="side-pill">Side Panel</span>
+                  </span>
+                  <span class="side-head-right">
+                    <span class="side-count tnum" id="clip-count" data-testid="clip-count">0 saved</span>
+                    <svg class="side-close" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></svg>
                   </span>
                 </div>
-              </div>
-            </div>
 
-            <!-- Fresh Right-Side Memoed Clipping Panel (starts empty!) -->
-            <aside
-              class="clip-panel"
-              id="clip-panel"
-              data-has-clips="false"
-              aria-label="Memoed clipping side panel"
-              data-testid="clip-panel"
-            >
-              <div class="clip-panel-head">
-                <div class="clip-brand">
-                  <span class="clip-mark" aria-hidden="true">m</span>
-                  <strong>Memoed</strong>
+                <div class="side-body">
+                  <p class="side-label side-label-reading">Saved reading</p>
+                  <div class="clip-list" id="clip-list" aria-live="polite"></div>
+
+                  <hr class="side-divider" />
+
+                  <p class="side-label side-label-lived">Your record · kept separate</p>
+                  <div class="side-record" data-testid="side-own-record">
+                    <div class="side-record-top"><span class="tag tag-lived">Your record</span><span>Voice note · Oct 25 · 0:02–0:14</span></div>
+                    <blockquote>“Dawn at Carmel: the north end by the stairs was packed with photographers. Try the south end.”</blockquote>
+                    <a href="/workspace/?preview=1&amp;view=memories&amp;open=src-cb-dawn">View original →</a>
+                  </div>
+
+                  <p class="side-note">Reading clips stay tagged as reference only—never promoted to a confirmed visit.</p>
                 </div>
-                <span class="clip-count tnum" id="clip-count" data-testid="clip-count">0 saved</span>
-              </div>
 
-              <div class="clip-list" id="clip-list" aria-live="polite"></div>
-
-              <a class="clip-ws-link" href="/workspace/?preview=1&view=memories&open=src-w-sunrise">
-                Open saved article →
-              </a>
-            </aside>
+                <a class="side-foot" href="/workspace/?preview=1&amp;view=memories&amp;open=src-w-carmel-guide">Open saved article in Workspace →</a>
+              </aside>
+            </div>
           </div>
 
-          <!-- Other Capture Modalities -->
-          <div class="modality-stage" id="cap-panel-other" hidden data-testid="capture-other-panel"></div>
+          <div class="mod-stage" id="cap-panel-other" role="tabpanel" hidden data-testid="capture-other-panel"></div>
+
+          <p class="real-label">Captured from the real Chrome MV3 extension · click to inspect</p>
+          <div class="real-strip" aria-label="Captured from the real Chrome Extension">
+            <figure class="real-shot">
+              <button type="button" class="real-shot-btn" data-full="/assets/images/capture-chrome-save.webp" data-caption="01 · Context menu — Right-click → Save to Memoed" aria-label="Inspect capture: Chrome context menu with Save to Memoed">
+                <span class="real-shot-frame">
+                  <img src="/assets/images/capture-chrome-save.webp" width="1600" height="1062" loading="lazy" alt="Chrome right-click menu on a Carmel Beach Guide passage with Save to Memoed highlighted" />
+                </span>
+              </button>
+              <figcaption class="real-shot-foot">
+                <span><strong>01 · Context menu</strong> Right-click → Save to Memoed</span>
+                <span class="real-shot-inspect" aria-hidden="true">Inspect ⤢</span>
+              </figcaption>
+            </figure>
+            <figure class="real-shot">
+              <button type="button" class="real-shot-btn" data-full="/assets/images/capture-chrome-sidepanel.webp" data-caption="02 · MV3 Side Panel — Tagged Saved reading, never a visit" aria-label="Inspect capture: Memoed Chrome Side Panel with a Saved reading">
+                <span class="real-shot-frame">
+                  <img src="/assets/images/capture-chrome-sidepanel.webp" width="1600" height="1062" loading="lazy" alt="The saved passage in the Memoed Chrome Side Panel as a Saved reading, separate from lived visits" />
+                </span>
+              </button>
+              <figcaption class="real-shot-foot">
+                <span><strong>02 · MV3 Side Panel</strong> Tagged Saved reading, never a visit</span>
+                <span class="real-shot-inspect" aria-hidden="true">Inspect ⤢</span>
+              </figcaption>
+            </figure>
+          </div>
+
+          <dialog class="lightbox" id="lightbox" aria-labelledby="lightbox-caption">
+            <div class="lightbox-inner">
+              <div class="lightbox-bar">
+                <p class="lightbox-caption" id="lightbox-caption">Real Chrome extension capture</p>
+                <button type="button" class="lightbox-close" id="lightbox-close" aria-label="Close capture viewer">
+                  <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
+                  Close
+                </button>
+              </div>
+              <img class="lightbox-img" id="lightbox-img" alt="" />
+            </div>
+          </dialog>
         </div>
       </section>
 
-      <!-- =================================================================
-           CHAPTER 3 — MEMORY & ASK: Focused Question -> Dramatic Evidence Reveal
-           ================================================================= -->
-      <section class="ch-memory reveal" id="memory" aria-labelledby="memory-title">
-        <div class="ch-inner">
-          <div class="memory-head">
-            <h2 class="ch-title" id="memory-title">
-              Ask your memory.<br />
-              <em>Not your bookmarks.</em>
-            </h2>
+      <!-- ============================================================
+           02 MEMORY — Ask your Carmel trip memories + real devices
+           ============================================================ -->
+      <section class="chapter chapter-memory" id="memory" aria-labelledby="memory-title">
+        <div class="wrap">
+          <div class="chapter-head">
+            <p class="eyebrow"><span>02</span>Memory</p>
+            <h2 class="chapter-title" id="memory-title">Ask your memory. <em>Not your bookmarks.</em></h2>
+            <p class="chapter-lede">
+              Answers cite the exact original: the second you said it, the photo you took, the line you
+              clipped. Saved reading is shown as reference—never as proof you were there.
+            </p>
           </div>
 
-          <form class="ask-bar" id="mem-ask-form" novalidate data-testid="memory-ask-form">
-            <label class="sr-only" for="mem-ask-input">Ask your Gangneung memories</label>
-            <input
-              type="search"
-              id="mem-ask-input"
-              class="ask-input"
-              value="Which beach did I actually visit last summer?"
-              placeholder="Ask a memory…"
-              autocomplete="off"
-              data-testid="memory-ask-input"
-            />
-            <button type="submit" class="ask-submit" data-testid="memory-ask-submit">Ask</button>
+          <form class="ask" id="mem-ask-form" novalidate data-testid="memory-ask-form">
+            <label class="ask-label" for="mem-ask-input">Ask your Carmel trip memories</label>
+            <div class="ask-bar">
+              <input type="search" id="mem-ask-input" class="ask-input" value="Which beach did I say to come back to?" autocomplete="off" data-testid="memory-ask-input" />
+              <button type="submit" class="ask-submit" data-testid="memory-ask-submit">Ask</button>
+            </div>
           </form>
 
-          <div class="ask-presets" role="group" aria-label="Example questions">
-            <button
-              type="button"
-              class="preset-btn is-active"
-              data-q="visited"
-              data-testid="memory-q-visited"
-            >
-              Which beach did I actually visit?
-            </button>
-            <button
-              type="button"
-              class="preset-btn"
-              data-q="parking"
-              data-testid="memory-q-parking"
-            >
-              Was the lodging car park narrow?
-            </button>
-            <button
-              type="button"
-              class="preset-btn"
-              data-q="sunrise"
-              data-testid="memory-q-sunrise"
-            >
-              Where should I watch sunrise?
-            </button>
+          <div class="ask-chips" role="group" aria-label="Example questions">
+            <button type="button" class="chip is-active" data-q="beach" aria-pressed="true" data-testid="memory-q-beach">Which beach did I say to come back to?</button>
+            <button type="button" class="chip" data-q="parking" aria-pressed="false" data-testid="memory-q-parking">Where was that parking headache?</button>
+            <button type="button" class="chip" data-q="gate" aria-pressed="false" data-testid="memory-q-gate">What’s the Airbnb gate code?</button>
+            <button type="button" class="chip" data-q="milo" aria-pressed="false" data-testid="memory-q-milo">What was Milo’s October vet dosage?</button>
           </div>
 
-          <!-- Grounded Contrast Stage (Gangmun confirmed visit vs Sokcho friend's photo) -->
-          <div class="answer-grid" id="mem-answer-grid" aria-live="polite" data-testid="memory-answer-grid"></div>
+          <div class="answer" id="mem-answer" aria-live="polite" data-testid="memory-answer"></div>
 
-          <!-- Inline Evidence Drawer -->
-          <section
-            class="evidence-drawer"
-            id="mem-evidence-drawer"
-            aria-live="polite"
-            hidden
-            data-testid="memory-evidence-drawer"
-          ></section>
+          <div class="device-showcase" aria-labelledby="devices-title" data-testid="device-showcase">
+            <div class="device-header">
+              <p class="eyebrow eyebrow-quiet">Real devices · Same Rust core</p>
+              <h3 class="device-title" id="devices-title">The same originals, on every surface.</h3>
+              <p class="device-lede">
+                Your Carmel records stay identical on iPhone and Android—searchable, verifiable, and
+                non-destructively corrected offline, with zero cloud requests.
+              </p>
+            </div>
 
-          <!-- Chronological Rail -->
-          <ol class="timeline-rail" id="mem-timeline" aria-label="Chronological records" data-testid="memory-timeline"></ol>
+            <div class="device-stage">
+              <figure class="device-unit">
+                <div class="hw-frame hw-iphone">
+                  <span class="hw-btn hw-btn-action" aria-hidden="true"></span>
+                  <span class="hw-btn hw-btn-vol-up" aria-hidden="true"></span>
+                  <span class="hw-btn hw-btn-vol-down" aria-hidden="true"></span>
+                  <span class="hw-btn hw-btn-power" aria-hidden="true"></span>
+                  <div class="hw-body">
+                    <div class="hw-screen">
+                      <img src="/assets/images/device-ios-prep.webp" width="900" height="1956" loading="lazy" alt="Memoed on iPhone: the Carmel this weekend plan on this device lists two Your record notes, the inn parking note and the Dawn at Carmel note, each with View original." />
+                    </div>
+                  </div>
+                </div>
+                <figcaption class="device-caption">
+                  <span class="device-os">iPhone · iOS 27+</span>
+                  <strong>Carmel this weekend</strong>
+                  <span>Both originals anchored locally via Swift + memoed-core (C ABI).</span>
+                </figcaption>
+              </figure>
+
+              <figure class="device-unit">
+                <div class="hw-frame hw-android">
+                  <span class="hw-btn hw-btn-rocker" aria-hidden="true"></span>
+                  <span class="hw-btn hw-btn-side" aria-hidden="true"></span>
+                  <div class="hw-body">
+                    <div class="hw-screen">
+                      <span class="hw-punch-hole" aria-hidden="true"></span>
+                      <img src="/assets/images/device-android-review.webp" width="900" height="2000" loading="lazy" alt="Memoed on Android, offline: Carmel this weekend shows one item to review. The Dawn at Carmel note is marked Needs review beside a separate correction, while the inn parking note stays untouched." />
+                    </div>
+                  </div>
+                </div>
+                <figcaption class="device-caption">
+                  <span class="device-os">Android · Offline</span>
+                  <strong>Selective Needs review</strong>
+                  <span>Offline correction updates only affected items—zero cloud requests.</span>
+                </figcaption>
+              </figure>
+            </div>
+          </div>
         </div>
       </section>
 
-      <!-- =================================================================
-           CHAPTER 4 — PREPARATION: Full-bleed field-notes.webp + Dramatic Plan Shift on Choice
-           ================================================================= -->
-      <section class="ch-prep reveal" id="preparation" aria-labelledby="prep-title">
-        <div class="ch-inner">
-          <div class="prep-head">
-            <h2 class="ch-title" id="prep-title">
-              Your originals,<br />
-              <em>ready for Saturday.</em>
-            </h2>
-            <a class="prep-head-link" href="/workspace/?preview=1&view=preparation">
-              Open Preparation →
-            </a>
+      <!-- ============================================================
+           03 PREPARATION — Carmel this weekend + non-destructive correction
+           ============================================================ -->
+      <section class="chapter chapter-prep" id="preparation" aria-labelledby="prep-title">
+        <div class="wrap">
+          <div class="chapter-head chapter-head-split">
+            <div>
+              <p class="eyebrow"><span>03</span>Preparation</p>
+              <h2 class="chapter-title" id="prep-title">Your originals, <em>ready for Carmel this weekend.</em></h2>
+            </div>
+            <a class="text-link" href="/workspace/?preview=1&amp;view=preparation">Open the full plan in Workspace →</a>
           </div>
 
-          <!-- Generous Full-Width Editorial Spread: field-notes.webp -->
-          <figure class="field-notes-spread">
-            <img
-              src="/assets/images/field-notes.webp"
-              alt="Hand packing a worn blue notebook into a canvas tote bag on a sunlit coastal table"
-            />
-          </figure>
+          <div class="plan" data-testid="prep-board">
+            <div class="plan-head">
+              <div>
+                <p class="plan-kicker">Preparation plan</p>
+                <h3 class="plan-title">Carmel this weekend</h3>
+              </div>
+              <p class="plan-dates tnum">Sat Nov 14 – Sun Nov 15</p>
+            </div>
 
-          <!-- Dramatic Theme-Shifting Live Decision Stage -->
-          <div
-            class="prep-decision-stage"
-            id="prep-decision-stage"
-            data-choice-tone="mine"
-            data-testid="prep-board"
-          >
-            <div class="decision-top">
-              <div class="decision-copy">
-                <span class="decision-slot">Saturday · 6:30 AM · Gyeongpo Beach</span>
-                <h3 class="decision-title" id="prep-live-decision" data-testid="prep-live-decision">
-                  Watch sunrise from Gyeongpo South End
-                </h3>
-                <p class="decision-why" id="prep-live-why">
-                  Your Oct 25 dawn note overrides the saved Tidewalk guide.
+            <div class="plan-grid">
+              <article class="plan-card" id="prep-card-dawn" data-status="ok" data-testid="prep-card-dawn">
+                <div class="plan-card-top">
+                  <span class="plan-slot">Saturday · Dawn · Carmel Beach</span>
+                  <span class="status" id="prep-dawn-status" data-testid="prep-dawn-status">Your record leads</span>
+                </div>
+                <h4 class="plan-card-title" id="prep-live-decision">Try the south end past the tide pools</h4>
+                <p class="plan-review" id="prep-dawn-review" hidden>
+                  A linked original was corrected <span class="diff-pill">caramel → Carmel</span>. Re-check this item before you rely on it.
                 </p>
-              </div>
 
-              <div class="choice-group" role="radiogroup" aria-label="Choose Saturday sunrise spot">
-                <button
-                  type="button"
-                  class="choice-btn"
-                  role="radio"
-                  aria-checked="true"
-                  data-choice="mine"
-                  data-testid="prep-choice-mine"
-                >
-                  <strong>My Oct 25 dawn note</strong>
-                  <span>South end</span>
-                </button>
-                <button
-                  type="button"
-                  class="choice-btn"
-                  role="radio"
-                  aria-checked="false"
-                  data-choice="read"
-                  data-testid="prep-choice-read"
-                >
-                  <strong>Tidewalk guide</strong>
-                  <span>North breakwater</span>
-                </button>
-                <button
-                  type="button"
-                  class="choice-btn"
-                  role="radio"
-                  aria-checked="false"
-                  data-choice="recheck"
-                  data-testid="prep-choice-recheck"
-                >
-                  <strong>Decide on site</strong>
-                  <span>Keep both open</span>
-                </button>
-              </div>
+                <div class="evidence evidence-lived">
+                  <div class="evidence-top"><span class="tag tag-lived">Your record</span><span>Voice note · Oct 25 · 0:02–0:14</span></div>
+                  <blockquote>“Dawn at Carmel: the north end by the stairs was packed with photographers. Try the south end.”</blockquote>
+                  <a href="/workspace/?preview=1&amp;view=preparation&amp;open=src-cb-dawn" data-testid="prep-view-original">View original →</a>
+                </div>
+
+                <div class="evidence evidence-reading">
+                  <div class="evidence-top"><span class="tag tag-reading">Reference</span><span>Carmel Beach Guide · ¶2</span></div>
+                  <blockquote>“At first light, the north end by the stairs is the classic spot for photographers.”</blockquote>
+                  <a href="/workspace/?preview=1&amp;view=preparation&amp;open=src-w-carmel-guide" data-testid="prep-open-article">Open article →</a>
+                </div>
+
+                <p class="plan-why">Your own words override the saved guide. Both originals stay linked and unchanged.</p>
+              </article>
+
+              <article class="plan-card" id="prep-card-parking" data-status="ok" data-testid="prep-card-parking">
+                <div class="plan-card-top">
+                  <span class="plan-slot">Parking · Before check-in</span>
+                  <span class="status" id="prep-parking-status" data-testid="prep-parking-status">From your record</span>
+                </div>
+                <h4 class="plan-card-title">Book somewhere with real parking</h4>
+
+                <div class="evidence evidence-lived">
+                  <div class="evidence-top"><span class="tag tag-lived">Your record</span><span>Voice note · Aug 16, 2025 · 0:00–0:09</span></div>
+                  <blockquote>“The inn’s parking was a nightmare. Next time, somewhere with real parking.”</blockquote>
+                  <a href="/workspace/?preview=1&amp;view=preparation&amp;open=src-inn-voice" data-testid="prep-parking-original">View original →</a>
+                </div>
+
+                <div class="evidence evidence-reading evidence-photo">
+                  <figure class="evidence-media">
+                    <img src="/assets/images/cypress-inn-parking.webp" width="1200" height="896" loading="lazy" alt="A shingled inn with a short gravel driveway under tall cypress trees, with room for only a few cars" />
+                    <figcaption>Cypress Lane Inn · 8 first-come spaces (saved listing)</figcaption>
+                  </figure>
+                  <div class="evidence-top"><span class="tag tag-reading">Reference</span><span>Cypress Lane Inn · ¶2</span></div>
+                  <blockquote>“Parking is 8 spaces in front of the building, first come, first served; large cars struggle to fit.”</blockquote>
+                  <a href="/workspace/?preview=1&amp;view=preparation&amp;open=src-w-inn" data-testid="prep-open-listing">Open listing →</a>
+                </div>
+
+                <p class="plan-why">Caught from a complaint you made last year—so this booking starts with the parking question.</p>
+              </article>
             </div>
 
-            <!-- Preserved Originals (always intact regardless of choice) -->
-            <div class="preserved-pair" aria-label="Preserved original sources">
-              <div class="preserved-item is-lived is-active-source" id="prep-src-voice">
-                <div class="preserved-top">
-                  <span>My dawn note · Oct 25</span>
-                  <a href="/workspace/?preview=1&view=preparation&open=src-gp-voice2">Open original →</a>
+            <!-- Card 3 — interactive non-destructive correction -->
+            <article class="fix" id="prep-fix" data-applied="false" data-testid="prep-correction">
+              <div class="fix-head">
+                <div>
+                  <p class="plan-kicker">Non-destructive correction</p>
+                  <h4 class="fix-title">Misheard a place name? Fix it once.</h4>
                 </div>
-                <blockquote>
-                  “Came at dawn and the north breakwater was packed with photographers. The south end would be better next time.”
-                </blockquote>
+                <div class="fix-actions">
+                  <button type="button" class="btn btn-ink btn-sm" id="fix-apply" aria-pressed="false" data-testid="fix-apply">Apply correction: caramel → Carmel</button>
+                  <button type="button" class="btn btn-line btn-sm" id="fix-undo" hidden data-testid="fix-undo">Undo</button>
+                </div>
               </div>
 
-              <div class="preserved-item is-reading" id="prep-src-article">
-                <div class="preserved-top">
-                  <span>Tidewalk · Saved reading</span>
-                  <a href="/workspace/?preview=1&view=preparation&open=src-w-sunrise">Open article →</a>
+              <div class="fix-grid">
+                <div class="fix-col fix-original">
+                  <div class="fix-col-top">
+                    <span class="lock" aria-hidden="true"></span>
+                    <strong>Raw original · locked</strong>
+                    <span class="fix-meta">Voice note · Aug 16, 2025 · 0:42–0:49</span>
+                  </div>
+                  <blockquote id="fix-raw" data-testid="fix-raw">“The water’s so clear. This is <mark class="misheard">caramel</mark> Beach. I really love it here—let’s come back.”</blockquote>
+                  <p class="fix-hash"><span>ProtectedStore · SHA-256 immutable</span><code class="tnum" id="fix-hash" data-testid="fix-hash">computing…</code></p>
                 </div>
-                <blockquote>
-                  “In mid-November the sun rises around 7:00 a.m. at Gyeongpo Beach… the breakwater at the north end stays quieter than the pine-grove boardwalk.”
-                </blockquote>
+
+                <div class="fix-col fix-layer">
+                  <div class="fix-col-top">
+                    <strong>Correction layer · separate</strong>
+                    <span class="fix-meta" id="fix-layer-meta">No corrections yet</span>
+                  </div>
+                  <p class="fix-empty" id="fix-empty">Corrections are stored beside the original, never on top of it.</p>
+                  <div class="fix-entry" id="fix-entry" hidden data-testid="fix-entry">
+                    <span class="fix-pair"><span class="fix-from">caramel</span><span class="fix-arrow" aria-hidden="true">→</span><strong>Carmel</strong></span>
+                    <span class="fix-display">Shown as: “This is <strong>Carmel</strong> Beach.”</span>
+                  </div>
+                </div>
+
+                <div class="fix-col fix-impact">
+                  <div class="fix-col-top"><strong>Plan impact</strong></div>
+                  <ul class="impact-list">
+                    <li data-impact="dawn"><span>Saturday · Dawn · Carmel Beach</span><em id="impact-dawn" data-testid="impact-dawn">Linked</em></li>
+                    <li data-impact="parking"><span>Parking · Before check-in</span><em id="impact-parking" data-testid="impact-parking">Not linked</em></li>
+                  </ul>
+                </div>
               </div>
-            </div>
-          </div>
-
-          <!-- Compact Companion Plan Row -->
-          <div class="prep-companions">
-            <a class="companion-card" href="/workspace/?preview=1&view=preparation&open=src-gm-photo">
-              <span class="comp-slot">Saturday · 10:30 AM</span>
-              <strong>Revisit Gangmun seaside café before 2:00 p.m.</strong>
-              <span class="comp-meta">Confirmed Aug 17 visit + Slow Coast queue note →</span>
-            </a>
-
-            <a class="companion-card" href="/workspace/?preview=1&view=preparation&open=src-wk-voice2" data-testid="prep-companion-packing">
-              <span class="comp-slot">Packing · Before Nov 14</span>
-              <strong>Pack a windbreaker with an adjustable hood and thermos lid</strong>
-              <span class="comp-meta">Oct 27 note + packing checklist →</span>
-            </a>
+            </article>
           </div>
         </div>
       </section>
 
-      <!-- =================================================================
-           CHAPTER 5 — CLOSING WORKSPACE FINALE (Deep Obsidian)
-           ================================================================= -->
-      <section class="ch-close" aria-labelledby="close-title">
-        <div class="close-inner">
-          <h2 class="close-title" id="close-title">
-            Speak now.<br />
-            <em>Arrive ready.</em>
-          </h2>
+      <!-- ============================================================
+           04 HYBRID AI — #BuildHybridAI 2026 proof band
+           ============================================================ -->
+      <section class="chapter chapter-hybrid" id="hybrid" aria-labelledby="hybrid-title">
+        <div class="wrap">
+          <div class="chapter-head">
+            <p class="eyebrow eyebrow-light"><span>04</span>Hybrid AI · #BuildHybridAI 2026</p>
+            <h2 class="chapter-title is-light" id="hybrid-title">On-device first. <em>Cloud only with consent.</em></h2>
+            <p class="chapter-lede is-light">
+              Firebase AI Logic routes each question. Light text and private checks stay on the device;
+              heavy multimodal work goes to Gemini in the cloud only after you allow it. Every proof below is
+              captured from real, working code.
+            </p>
+          </div>
 
-          <a
-            class="close-cta"
-            href="/workspace/?view=capture"
-            data-testid="closing-workspace-cta"
-          >
-            Open Preview →
-          </a>
+          <div class="proof-grid">
+            <article class="proof proof-stack" data-testid="proof-on-device">
+              <figure class="proof-shot proof-console">
+                <span class="proof-console-frame">
+                  <img src="/assets/images/proof-nano-sdk.webp" width="2392" height="644" loading="lazy" alt="Chrome Built-in AI and Firebase AI Logic SDK proof: status PASS, prefer_on_device routing, on_device Gemini Nano inference, cloudRequests 0 and an empty network log." />
+                </span>
+              </figure>
+              <div class="proof-body">
+                <div class="proof-intro">
+                  <p class="proof-stat tnum">cloudRequests: 0</p>
+                  <h3>On-device first</h3>
+                  <p class="proof-lede">Private checks run on the device through Firebase AI Logic. Nothing is sent while cloud consent is off.</p>
+                </div>
+                <div>
+                  <ul>
+                    <li><b>Chrome 158</b> Firebase AI Logic SDK · <code>prefer_on_device</code></li>
+                    <li><b>Android</b> Gemini Nano 4 through AICore</li>
+                    <li><b>iOS 27+</b> Apple Foundation Models + Firebase AI Logic</li>
+                    <li><b>Fail-closed</b> when cloud consent is off</li>
+                  </ul>
+                  <p class="proof-note">Cropped from unmodified Chrome 158 SDK harness output · run bc3653b8 · 2026-11-24.</p>
+                </div>
+              </div>
+            </article>
 
-          <div class="platform-strip">
-            <span class="platform-fact">Local web workspace · iOS · Android · Chrome · Desktop</span>
-            <nav class="workspace-jumps" aria-label="Workspace views">
-              <a href="/workspace/?view=capture">Capture</a>
-              <a href="/workspace/?preview=1&view=memories">Memories</a>
-              <a href="/workspace/?preview=1&view=preparation">Preparation</a>
-              <a href="/for-judge/">For judge</a>
-            </nav>
+            <article class="proof proof-wide" data-testid="proof-cloud">
+              <figure class="proof-shot proof-inset">
+                <img src="/assets/images/proof-cloud-gemini.webp" width="1284" height="906" loading="lazy" alt="Chrome with a real Firebase AI Logic cloud trace beside the grounded Side Panel answer for Carmel Beach." />
+              </figure>
+              <div class="proof-body">
+                <p class="proof-stat">2-step consent</p>
+                <h3>Consented cloud escalation</h3>
+                <p class="proof-lede">Heavy multimodal work, or a device without a local model, can use Gemini in the cloud—only after you allow it.</p>
+                <ul>
+                  <li><b>Explicit</b> two-step consent before any cloud call</li>
+                  <li><b>Status</b> “Answered in the cloud (Gemini via Firebase AI Logic).”</li>
+                  <li><b>App Check</b> reCAPTCHA Enterprise · <code>debug: false</code></li>
+                  <li><b>Grounded</b> answer returned to the Side Panel with its source</li>
+                </ul>
+              </div>
+            </article>
+
+            <article class="proof proof-wide proof-reverse" data-testid="proof-rust">
+              <figure class="proof-shot proof-inset">
+                <img src="/assets/images/proof-rust-arch.webp" width="1600" height="1163" loading="lazy" alt="Memoed Core architecture: one shared Rust engine serving iOS, Android, the Chrome Extension and the Web, routed by the Firebase AI Logic hybrid router." />
+              </figure>
+              <div class="proof-body">
+                <p class="proof-stat">memoed-core · MIT</p>
+                <h3>One Rust core, four surfaces</h3>
+                <p class="proof-lede">The same engine is compiled for every app, so the rules that protect your originals are identical everywhere.</p>
+                <dl class="core-targets">
+                  <div><dt>iOS</dt><dd>Swift · C ABI</dd></div>
+                  <div><dt>Android</dt><dd>Kotlin · JNI</dd></div>
+                  <div><dt>Chrome Extension</dt><dd>WASM</dd></div>
+                  <div><dt>Web</dt><dd>WASM</dd></div>
+                </dl>
+                <ul>
+                  <li><b>Immutable</b> SHA-256 anchored originals; corrections stored separately</li>
+                  <li><b>Fail-closed</b> <code>cloud_ai</code>, <code>sync</code> and <code>share</code> gates</li>
+                  <li><b>Budgets</b> per-question token and audio limits</li>
+                  <li><b>Leases</b> content-hashed, crash-safe—a restart never re-runs a finished AI call</li>
+                </ul>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================================================
+           05 CLOSE — focused closing statement
+           ============================================================ -->
+      <section class="close" aria-labelledby="close-title">
+        <div class="wrap close-wrap">
+          <h2 class="close-title" id="close-title">See it. Run it. <em>Check our work.</em></h2>
+          <p class="close-lede">Real working code across Android, iOS, Chrome, and the Web—MIT open source.</p>
+          <div class="close-ctas">
+            <a class="btn btn-ink" href="https://memoed.app/demo/" data-testid="closing-live-demo">Try Live Demo <span aria-hidden="true">↗</span></a>
+            <a class="btn btn-line" href="/workspace/?view=capture" data-testid="closing-workspace-cta">Open Local Workspace</a>
+          </div>
+          <div class="close-quiet">
+            <a class="text-link" href="/for-judge/" data-testid="closing-for-judges">Judge verification guide →</a>
+            <a class="text-link" href="https://github.com/Two-Weeks-Team/memoed.app" rel="noopener" data-testid="closing-github">View MIT source on GitHub →</a>
           </div>
         </div>
       </section>
     </main>
+
+    <footer class="site-footer" data-testid="site-footer">
+      <div class="wrap">
+        <div class="footer-grid">
+          <div class="footer-col footer-brand">
+            <a class="brand" href="/" aria-label="Memoed home">
+              <span class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 100 100" fill="currentColor">
+                  <path d="M9.5,24.8 C14,24.3 18.4,23 22.2,21.2 V77.5 H9.5 Z" />
+                  <path d="M26.2,34.4 C30.4,25.4 36.6,21.8 43.6,21.8 C51.6,21.8 56.3,27.2 56.3,37.4 V77.5 H43.6 V38.6 C43.6,32.6 41,29.4 36.4,29.4 C32,29.4 28.6,32.8 26.2,39.4 Z" />
+                  <path d="M60.3,34.4 C64.5,25.4 70.7,21.8 77.7,21.8 C85.7,21.8 90.5,27.2 90.5,37.4 V77.5 H77.8 V38.6 C77.8,32.6 75.2,29.4 70.6,29.4 C66.2,29.4 62.8,32.8 60.3,39.4 Z" />
+                </svg>
+              </span>
+              <span>Memoed</span>
+            </a>
+            <p class="footer-tagline">Find the memory. Check the original. Prepare for what comes next.</p>
+            <ul class="footer-pills" aria-label="Qualifying surfaces">
+              <li>Android</li>
+              <li>iOS</li>
+              <li>Chrome Extension</li>
+              <li>Web</li>
+            </ul>
+          </div>
+
+          <div class="footer-col">
+            <h3 class="footer-heading">Explore</h3>
+            <ul class="footer-links">
+              <li><a href="/">Overview</a></li>
+              <li><a href="https://memoed.app/demo/">Live Demo</a></li>
+              <li><a href="/workspace/?view=capture">Local Workspace</a></li>
+              <li><a href="https://youtu.be/QgEnE1_rjAY" rel="noopener">4K Demo Film (2:50)</a></li>
+            </ul>
+          </div>
+
+          <div class="footer-col">
+            <h3 class="footer-heading">For Judges &amp; Builders</h3>
+            <ul class="footer-links">
+              <li><a href="/for-judge/">Judge Guide</a></li>
+              <li><a href="https://github.com/Two-Weeks-Team/memoed.app" rel="noopener">Public MIT Repo</a></li>
+              <li><a href="https://memoed-app-20261125.web.app/" rel="noopener">Firebase Web Preview</a></li>
+              <li><a href="/#hybrid">Hybrid AI Architecture</a></li>
+            </ul>
+          </div>
+
+          <div class="footer-col">
+            <h3 class="footer-heading">Hackathon &amp; License</h3>
+            <ul class="footer-meta">
+              <li><strong>#BuildHybridAI 2026</strong> · Built by Two-Weeks-Team</li>
+              <li><a href="https://github.com/Two-Weeks-Team/memoed.app/blob/main/LICENSE" rel="noopener">MIT License</a> · Open source</li>
+              <li class="footer-disclosure">Honest disclosure: Sample records on this site are synthetic.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="footer-bottom">
+          <p class="footer-copy">Built by Two-Weeks-Team · Original media, interpretations, and corrections stay separate.</p>
+          <p class="footer-surfaces" data-testid="footer-surfaces">Android · iOS · Chrome Extension · Web · MIT Open Source</p>
+        </div>
+      </div>
+    </footer>
 
     <script type="module" src="/landing.js"></script>
   </body>

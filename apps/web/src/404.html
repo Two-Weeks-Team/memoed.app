@@ -3,105 +3,231 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
     <title>Memoed — Page not found</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <style>
       :root {
-        color-scheme: light;
-        --paper: #fff;
-        --surface: #faf9f6;
-        --ink: #20211f;
-        --muted: #606660;
-        --line: #d7dcd6;
+        --paper: #faf9f6;
+        --paper-2: #f3f0e8;
+        --white: #ffffff;
+        --ink: #191d1a;
+        --ink-2: #2f3530;
+        --muted: #5b615b;
+        --faint: #7c827b;
+        --line: #e2ded4;
         --accent: #264dae;
         --accent-hover: #1e3f93;
+        --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, sans-serif;
+        --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+        --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+        --ease: cubic-bezier(0.22, 1, 0.36, 1);
       }
-      * {
+      *,
+      *::before,
+      *::after {
         box-sizing: border-box;
+      }
+      html {
+        background: var(--paper);
       }
       body {
         margin: 0;
         min-height: 100vh;
         display: grid;
-        place-items: center;
-        padding: 24px;
-        background: var(--surface);
+        grid-template-rows: auto 1fr auto;
+        background: var(--paper);
         color: var(--ink);
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-family: var(--sans);
+        -webkit-font-smoothing: antialiased;
+      }
+      .bar {
+        display: flex;
+        align-items: center;
+        height: 60px;
+        padding: 0 24px;
+        border-bottom: 1px solid rgba(25, 29, 26, 0.08);
+      }
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        color: var(--ink);
+        font-size: 17px;
+        font-weight: 700;
+        letter-spacing: -0.03em;
+        text-decoration: none;
+      }
+      .brand-mark {
+        width: 28px;
+        height: 28px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 7px;
+        background: var(--ink);
+        color: var(--white);
+      }
+      .brand-mark svg {
+        width: 18px;
+        height: 18px;
+        display: block;
+      }
+      main {
+        display: grid;
+        place-items: center;
+        padding: 48px 20px;
       }
       .card {
         width: 100%;
-        max-width: 460px;
-        background: var(--paper);
+        max-width: 500px;
+        background: var(--white);
         border: 1px solid var(--line);
-        border-radius: 10px;
-        padding: 32px 28px;
+        border-radius: 20px;
+        padding: 36px 32px 32px;
+        box-shadow: 0 2px 6px rgba(25, 29, 26, 0.05), 0 18px 48px -18px rgba(25, 29, 26, 0.2);
         display: grid;
         gap: 14px;
       }
       .code {
+        justify-self: start;
+        padding: 4px 11px;
+        border-radius: 999px;
+        background: var(--paper-2);
+        border: 1px solid var(--line);
+        font-family: var(--mono);
         font-size: 12px;
-        font-weight: 700;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
+        font-weight: 600;
         color: var(--muted);
       }
       h1 {
-        margin: 0;
-        font-size: 30px;
-        font-weight: 650;
-        line-height: 1.2;
+        margin: 4px 0 0;
+        font-family: var(--serif);
+        font-size: clamp(32px, 7vw, 40px);
+        font-weight: 400;
+        line-height: 1.08;
+        letter-spacing: -0.02em;
+      }
+      h1 em {
+        font-style: italic;
+        color: var(--ink-2);
       }
       p {
         margin: 0;
-        font-size: 15px;
-        line-height: 1.55;
+        font-size: 15.5px;
+        line-height: 1.6;
         color: var(--muted);
       }
       .actions {
         display: flex;
         flex-wrap: wrap;
         gap: 10px;
-        margin-top: 8px;
+        margin-top: 10px;
       }
-      a {
+      .btn {
         display: inline-flex;
         align-items: center;
         justify-content: center;
         min-height: 44px;
-        padding: 0 18px;
-        border-radius: 8px;
+        padding: 0 20px;
+        border-radius: 999px;
         font-size: 14px;
         font-weight: 600;
         text-decoration: none;
+        transition: background-color 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
       }
-      .primary {
+      .btn-ink {
+        background: var(--ink);
+        color: var(--white);
+      }
+      .btn-ink:hover {
         background: var(--accent);
-        color: #ffffff;
       }
-      .primary:hover {
-        background: var(--accent-hover);
-      }
-      .secondary {
+      .btn-line {
         border: 1px solid var(--line);
         color: var(--ink);
-        background: transparent;
+        background: var(--white);
       }
-      a:focus-visible {
+      .btn-line:hover {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      .links {
+        margin-top: 6px;
+        padding-top: 16px;
+        border-top: 1px solid var(--line);
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 18px;
+        font-size: 13.5px;
+      }
+      .links a {
+        color: var(--accent);
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .links a:hover {
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      :focus-visible {
         outline: 2px solid var(--accent);
         outline-offset: 3px;
+      }
+      footer {
+        padding: 22px 24px 28px;
+        border-top: 1px solid var(--line);
+        background: var(--paper-2);
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--muted);
+        text-align: center;
+      }
+      @media (max-width: 420px) {
+        .card {
+          padding: 28px 22px 24px;
+        }
+        .btn {
+          flex: 1 1 100%;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .btn {
+          transition: none;
+        }
       }
     </style>
   </head>
   <body>
-    <main class="card">
-      <span class="code">Memoed · 404</span>
-      <h1>Page not found.</h1>
-      <p>That address does not exist on Memoed. Return to the overview or open your local workspace.</p>
-      <div class="actions">
-        <a class="primary" href="/">Back to Memoed</a>
-        <a class="secondary" href="/workspace/">Open workspace</a>
-      </div>
+    <header class="bar">
+      <a class="brand" href="/" aria-label="Memoed home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 100 100" fill="currentColor">
+            <path d="M9.5,24.8 C14,24.3 18.4,23 22.2,21.2 V77.5 H9.5 Z" />
+            <path d="M26.2,34.4 C30.4,25.4 36.6,21.8 43.6,21.8 C51.6,21.8 56.3,27.2 56.3,37.4 V77.5 H43.6 V38.6 C43.6,32.6 41,29.4 36.4,29.4 C32,29.4 28.6,32.8 26.2,39.4 Z" />
+            <path d="M60.3,34.4 C64.5,25.4 70.7,21.8 77.7,21.8 C85.7,21.8 90.5,27.2 90.5,37.4 V77.5 H77.8 V38.6 C77.8,32.6 75.2,29.4 70.6,29.4 C66.2,29.4 62.8,32.8 60.3,39.4 Z" />
+          </svg>
+        </span>
+        <span>Memoed</span>
+      </a>
+    </header>
+
+    <main>
+      <section class="card" aria-labelledby="nf-title">
+        <span class="code">404 · Page not found</span>
+        <h1 id="nf-title">This page has <em>no original.</em></h1>
+        <p>That address does not exist on Memoed. Return to the overview or open your local workspace.</p>
+        <div class="actions">
+          <a class="btn btn-ink" href="/">Back to Memoed</a>
+          <a class="btn btn-line" href="/workspace/?view=capture">Open workspace</a>
+        </div>
+        <nav class="links" aria-label="More destinations">
+          <a href="/for-judge/">For Judges →</a>
+          <a href="https://memoed.app/demo/">Live Demo ↗</a>
+        </nav>
+      </section>
     </main>
+
+    <footer>Android · iOS · Chrome Extension · Web · MIT Open Source</footer>
   </body>
 </html>

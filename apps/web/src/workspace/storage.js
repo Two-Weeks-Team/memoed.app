@@ -128,7 +128,7 @@ function normalizeSnapshot(raw) {
   if (isPlainObject(raw.confirmedPlaces)) {
     for (const [placeId, entry] of Object.entries(raw.confirmedPlaces)) {
       if (!isPlainObject(entry)) continue;
-      const fallbackMs = placeId === 'gangmun' ? 0 : savedMs || 1;
+      const fallbackMs = placeId === 'carmelriver' ? 0 : savedMs || 1;
       const ts = toFiniteMs(raw.confirmedPlacesMeta?.[placeId]?.updatedAtMs ?? entry.updatedAtMs, fallbackMs);
       confirmedPlaces[placeId] = { ...entry };
       confirmedPlacesMeta[placeId] = { updatedAtMs: ts };
@@ -248,7 +248,7 @@ export function serializeWorkspaceState(state, now = () => new Date().toISOStrin
   const confirmedPlacesMeta = isPlainObject(meta.confirmedPlacesMeta) ? structuredClone(meta.confirmedPlacesMeta) : {};
   for (const placeId of Object.keys(confirmedPlaces)) {
     if (!confirmedPlacesMeta[placeId]) {
-      confirmedPlacesMeta[placeId] = { updatedAtMs: placeId === 'gangmun' ? 0 : nowMs };
+      confirmedPlacesMeta[placeId] = { updatedAtMs: placeId === 'carmelriver' ? 0 : nowMs };
     }
   }
 
@@ -283,7 +283,7 @@ export function serializeWorkspaceState(state, now = () => new Date().toISOStrin
 
 function pruneBeforeReset(snap, cutoffMs) {
   if (!cutoffMs) return snap;
-  // Reset Gangneung sample resets sample state (sample removals, sample corrections,
+  // Reset Carmel sample resets sample state (sample removals, sample corrections,
   // sample visit confirmations, sunrise choice, plan extras, blank mode) while preserving
   // the user's own personal captured records and their durable media blobs.
   const userIds = new Set(snap.userSources.map((s) => s.id));
@@ -299,9 +299,9 @@ function pruneBeforeReset(snap, cutoffMs) {
   const confirmedPlacesMeta = {};
   for (const [placeId, entry] of Object.entries(snap.confirmedPlaces)) {
     const ts = snap.confirmedPlacesMeta[placeId]?.updatedAtMs ?? 0;
-    if (placeId === 'gangmun' || ts > cutoffMs) {
+    if (placeId === 'carmelriver' || ts > cutoffMs) {
       confirmedPlaces[placeId] = entry;
-      confirmedPlacesMeta[placeId] = { updatedAtMs: placeId === 'gangmun' && ts <= cutoffMs ? 0 : ts };
+      confirmedPlacesMeta[placeId] = { updatedAtMs: placeId === 'carmelriver' && ts <= cutoffMs ? 0 : ts };
     }
   }
   const corrections = {};
@@ -876,7 +876,7 @@ export function createWorkspaceStorage(options = {}) {
         restored: false,
         hasPendingBlobs: false,
         persistence: { stateStorage: true, mediaStorage: mediaStorageAvailable },
-        warning: 'Saved local snapshot was unreadable; loaded Gangneung sample.',
+        warning: 'Saved local snapshot was unreadable; loaded the Carmel sample.',
       };
     }
     if (!snapshot) {
@@ -1007,7 +1007,7 @@ export function createWorkspaceStorage(options = {}) {
   }
 
   /**
-   * Resets Gangneung sample records, sample edits, sample confirmations, and sample plan choices
+   * Resets Carmel sample records, sample edits, sample confirmations, and sample plan choices
    * back to defaults while preserving the user's own captured records and durable IndexedDB blobs.
    */
   async function resetSample(liveState, freshBaseStateFactory) {
@@ -1052,7 +1052,7 @@ export function createWorkspaceStorage(options = {}) {
         removedMeta: preservedRemovedMeta,
         extraPlanMeta: {},
         confirmedPlaces: structuredClone(freshBase.confirmedPlaces),
-        confirmedPlacesMeta: { gangmun: { updatedAtMs: 0 } },
+        confirmedPlacesMeta: { carmelriver: { updatedAtMs: 0 } },
         corrections: preservedCorrections,
         correctionsMeta: preservedCorrectionsMeta,
         sunriseChoice: 'mine',
