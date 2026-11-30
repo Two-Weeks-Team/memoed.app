@@ -3198,3 +3198,15 @@ a {
     grid-template-columns: 1fr;
   }
 }
+.source-question:empty { display: none; }
+
+.source-question {
+  display: grid;
+  gap: 8px;
+  padding-block: 16px;
+  border-top: 1px solid var(--line, #dadcd7);
+}
+
+.source-question h4, .source-question p { margin: 0; }
+.source-question input { width: 100%; padding: 8px; font: inherit; }
+.source-question [data-result] p { margin-block: 6px; }

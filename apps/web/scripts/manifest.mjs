@@ -27,6 +27,11 @@ export const DEPLOY_MANIFEST = [
   { src: path.join(APP_ROOT, 'src', 'workspace', 'data.js'), out: 'workspace/data.js', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'workspace', 'shared.js'), out: 'workspace/shared.js', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'workspace', 'storage.js'), out: 'workspace/storage.js', group: 'app' },
+  { src: path.join(APP_ROOT, 'src', 'workspace', 'source-question.js'), out: 'workspace/source-question.js', group: 'app' },
+  { src: path.join(REPO_ROOT, 'apps', 'companion', 'src', 'open-chrome-goal.ts'), out: 'workspace/open-goal.js', group: 'goal-sender' },
+  { src: path.join(REPO_ROOT, 'apps', 'companion', 'index.html'), out: 'workspace/companion/local/index.html', group: 'judge-local-html' },
+  { src: path.join(REPO_ROOT, 'apps', 'companion', 'companion.css'), out: 'workspace/companion/companion.css', group: 'app' },
+  { src: path.join(REPO_ROOT, 'apps', 'companion', 'src', 'main.ts'), out: 'workspace/companion/local/main.js', group: 'judge-local-sdk' },
   { src: path.join(REPO_ROOT, 'docs', 'demo', 'carmel-guide.html'), out: 'samples/carmel-guide.html', group: 'sample-example' },
   { src: path.join(APP_ROOT, 'src', '_headers'), out: '_headers', group: 'sample-example' },
 

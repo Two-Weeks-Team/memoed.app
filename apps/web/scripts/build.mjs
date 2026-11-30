@@ -7,7 +7,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DEMO_CORPUS, DEPLOY_MANIFEST, DIST_DIR } from './manifest.mjs';
 import { assetRoot, validateCorpus } from './collect-demo-corpus.mjs';
-import { bundleDemoAi } from '../../companion/bundle-demo.mjs';
+import { bundleDemoAi, bundleGoalSender } from '../../companion/bundle-demo.mjs';
+import { CARMEL_GUIDE_PREVIEW } from '../src/workspace/data.js';
 
 const TEXT_EXTENSIONS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.svg']);
 
@@ -220,7 +221,8 @@ export function validateDist(distDir = DIST_DIR) {
 
     for (const rule of PORTABILITY_AND_SECURITY_RULES) {
       // The pinned SDK contains cloud endpoint constants even in ONLY_ON_DEVICE.
-      if (relPath === 'demo/device-ai.js' && rule.label === 'unapproved cloud backend endpoint') continue;
+      if (['demo/device-ai.js', 'workspace/companion/local/main.js'].includes(relPath)
+        && rule.label === 'unapproved cloud backend endpoint') continue;
       const match = text.match(rule.re);
       if (match) {
         errors.push(`[hygiene] ${relPath}: disallowed ${rule.label} matched "${match[0]}"`);
@@ -266,10 +268,25 @@ export async function buildWeb({ quiet = false } = {}) {
 
   const records = [];
   let totalBytes = 0;
+  const sourceGuide = fs.readFileSync(DEPLOY_MANIFEST.find(item => item.out === 'samples/carmel-guide.html').src, 'utf8');
+  if (/<p>([^<]+)<\/p>/.exec(sourceGuide)?.[1] !== CARMEL_GUIDE_PREVIEW.excerpt) {
+    throw new Error('Carmel guide preview must match the source paragraph');
+  }
 
   for (const item of DEPLOY_MANIFEST) {
-    const buf = item.group === 'demo-sdk'
-      ? await bundleDemoAi(item.src) : fs.readFileSync(item.src);
+    let buf;
+    if (item.group === 'demo-sdk') buf = await bundleDemoAi(item.src);
+    else if (item.group === 'goal-sender') buf = await bundleGoalSender(item.src);
+    else if (item.group === 'judge-local-sdk') buf = await bundleDemoAi(item.src, {
+      MEMOED_CHROME_EXTENSION_ORIGIN: JSON.stringify('chrome-extension://oapmbcnpgnghjcnlpmhjigfjfnhmdlgp'),
+      MEMOED_JUDGE_WORKSPACE_ORIGIN: JSON.stringify(process.env.MEMOED_JUDGE_WORKSPACE_ORIGIN ?? 'https://memoed.app'),
+      MEMOED_LOCAL_FIREBASE_CONFIG: JSON.stringify({ apiKey: 'local-only', appId: 'memoed-judge-local', projectId: 'memoed-judge-local' }),
+      MEMOED_KOREAN_ON_DEVICE: 'false',
+    });
+    else if (item.group === 'judge-local-html') buf = Buffer.from(fs.readFileSync(item.src, 'utf8')
+      .replace('/companion.css', '/workspace/companion/companion.css')
+      .replace('in the Memoed side panel', 'in Memoed'));
+    else buf = fs.readFileSync(item.src);
     if (buf.byteLength === 0) {
       throw new Error(`Empty source file disallowed: ${item.src}`);
     }

@@ -52,7 +52,8 @@ if (appCheckDebug && !cloud) throw new Error('APPCHECK_DEBUG_WITHOUT_CLOUD');
 await build({absWorkingDir:here,entryPoints:['src/main.ts'],outfile:'dist/main.js',bundle:true,format:'esm',platform:'browser',
   target:'chrome157',legalComments:'eof',logLevel:'error',loader:{'.wasm':'binary'},
   plugins:[await wasmBuild({enabled:!!extensionOrigin})],
-  define:{MEMOED_CHROME_EXTENSION_ORIGIN:JSON.stringify(extensionOrigin),MEMOED_LOCAL_FIREBASE_CONFIG:JSON.stringify(config),MEMOED_KOREAN_ON_DEVICE:JSON.stringify(koreanOnDevice)}});
+  define:{MEMOED_CHROME_EXTENSION_ORIGIN:JSON.stringify(extensionOrigin),MEMOED_LOCAL_FIREBASE_CONFIG:JSON.stringify(config),MEMOED_KOREAN_ON_DEVICE:JSON.stringify(koreanOnDevice),
+    MEMOED_JUDGE_WORKSPACE_ORIGIN:'null'}});
 await copyFile(new URL('./index.html',import.meta.url),new URL('index.html',dist));
 await copyFile(new URL('./companion.css',import.meta.url),new URL('companion.css',dist));
 const bundle=await readFile(new URL('main.js',dist),'utf8');

@@ -10,6 +10,7 @@
 
 import {
   PLACES,
+  CARMEL_GUIDE_PREVIEW,
   buildPreparationPlan,
   createInitialState,
   getDisplayExcerpt,
@@ -20,6 +21,9 @@ import {
 } from './data.js';
 import { BRAND_MARK_SVG, esc, highlightText, icon, originMeta, renderBadge } from './shared.js';
 import { STORAGE_KEY, createInitialSyncMeta, createUniqueId, createWorkspaceStorage } from './storage.js';
+import { createSourceQuestion, sampleQuestion } from './source-question.js';
+
+const sourceQuestion = createSourceQuestion();
 
 const MAX_PHOTO_BYTES = 16 * 1024 * 1024;
 const MAX_INLINE_PHOTO_DATA_URL_LEN = 2 * 1024 * 1024;
@@ -189,6 +193,7 @@ function isMobileLayout() {
 
 function isSourceVisible(src) {
   if (!src) return false;
+  if (src.judgePreview) return true;
   if (state.removedSourceIds.includes(src.id)) return false;
   if (state.emptyWorkspace && src.isUserCapture !== true) return false;
   return true;
@@ -199,7 +204,7 @@ function activeSources() {
 }
 
 function getSource(id) {
-  return state.sources.find((s) => s.id === id) || null;
+  return state.sources.find((s) => s.id === id) ?? (id === CARMEL_GUIDE_PREVIEW.id ? CARMEL_GUIDE_PREVIEW : null);
 }
 
 function showToast(message, actionLabel = '', onAction = null) {
@@ -944,8 +949,8 @@ function renderCaptureView() {
             id="memory-search-input"
             data-testid="search-input"
             value="${esc(state.searchQuery)}"
-            placeholder="Search memories or ask a trip question…"
-            aria-label="Search memories or ask a trip question"
+            placeholder="Search memories…"
+            aria-label="Search memories"
           />
           ${
             hasQuery
@@ -1793,6 +1798,7 @@ function renderSourceRail() {
   const src = state.selectedId ? getSource(state.selectedId) : null;
 
   if (!isSourceVisible(src)) {
+    sourceQuestion.clear();
     railHeaderTitleEl.textContent = 'Original source';
     railContentEl.innerHTML = `
       <div class="rail-empty">
@@ -2065,6 +2071,12 @@ function renderSourceRail() {
     ${visitBox}
     ${correctionEditor}
 
+    ${src.judgePreview ? `
+      <div class="rail-actions">
+        <a class="btn btn-primary" href="/samples/carmel-guide" target="_blank" rel="noopener">Open Carmel Beach Guide</a>
+        <p>${sampleQuestion}</p>
+      </div>` : `
+    <div data-source-question class="source-question"></div>
     <div class="rail-actions">
       <button type="button" class="btn btn-primary" id="rail-use-prep" data-testid="rail-use-prep">
         ${icon('bookmark', 'sm')} Use in preparation
@@ -2078,7 +2090,10 @@ function renderSourceRail() {
         </button>
       </div>
     </div>
+    `}
   `;
+  sourceQuestion.mount(railContentEl.querySelector('[data-source-question]'),
+    src.origin === 'savedWeb' && src.isUserCapture && !isCorrected ? src : null);
 }
 
 // ── Rendering: Modals (Local Share Preview / Delete Confirm) ──

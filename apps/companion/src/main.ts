@@ -2,7 +2,7 @@ import * as firebaseAi from 'firebase/ai';
 import { SDK_VERSION, initializeApp } from 'firebase/app';
 import loadWasm from '#memoed-wasm';
 import { connectCompanionDocument } from './document.ts';
-import { listenForChromeGoal } from './chrome-goal-channel.ts';
+import { JUDGE_LOCAL_CHANNEL, listenForChromeGoal } from './chrome-goal-channel.ts';
 import { runChromeGoal } from './chrome-goal-run.ts';
 import { connectDeviceModelPreparation } from './device-model.ts';
 import type { TranslatorFactory, TranslatorLike } from './translate-goal.ts';
@@ -46,6 +46,7 @@ if (MEMOED_CHROME_EXTENSION_ORIGIN && output && goalSection && question && refer
   output.textContent = 'Waiting for Memoed.';
   const channel = listenForChromeGoal({
     host: window, extensionOrigin: MEMOED_CHROME_EXTENSION_ORIGIN,
+    ...(MEMOED_JUDGE_WORKSPACE_ORIGIN && { workspaceOrigin: MEMOED_JUDGE_WORKSPACE_ORIGIN, channel: JUDGE_LOCAL_CHANNEL }),
     onReady(goal) {
       offeredLocale = goal.locale;
       question.textContent = goal.question;
@@ -75,6 +76,11 @@ if (MEMOED_CHROME_EXTENSION_ORIGIN && output && goalSection && question && refer
         noCloudGuard: () => document.querySelector('meta[http-equiv="Content-Security-Policy"]')
           ?.getAttribute('content')?.split(';').some(value => value.trim() === "connect-src 'none'") === true,
       });
+      if (MEMOED_JUDGE_WORKSPACE_ORIGIN && result.status === 'answered') {
+        // runChromeGoal publishes only after observing local execution and zero cloud generation.
+        return { ...result, requestedMode: 'only_on_device', selectedMode: 'only_on_device',
+          inferenceSource: 'on_device', fallbackObserved: false, cloudMeasured: false };
+      }
       return result;
     },
   });

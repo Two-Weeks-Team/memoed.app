@@ -63,6 +63,21 @@ test('ready without an offer expires after ten seconds and detaches the channel'
   assert.deepEqual(received.map(entry => entry.data.type),['ready']);
 });
 
+test('judge channel binds the response to the matching workspace opener origin', async t => {
+  const workspace = 'https://memoed.app';
+  const {body, received, queued, post, listener} = setup(t, {
+    workspaceOrigin: workspace, channel: 'memoed-judge-local-v1',
+  });
+  const offer = {...body, channel: 'memoed-judge-local-v1'};
+  post(offer, {origin: 'https://other.example'});
+  assert.equal(queued.length, 0);
+  assert.equal(received[1]?.target, workspace);
+  post(offer, {origin: workspace});
+  assert.equal(queued.length, 1);
+  await listener.start();
+  assert.equal(received.at(-1).target, workspace);
+});
+
 test('a timely offer replaces the handshake timer without extending the Goal deadline', async t => {
   t.mock.timers.enable({apis:['Date','setTimeout','setInterval'],now:100_000});
   const {host,received,queued,closed,body,post} = setup(t);

@@ -15,3 +15,4 @@ declare const MEMOED_CLOUD_OPTIONS: {
 declare const MEMOED_APPCHECK_DEBUG: boolean;
 /** D-24: Korean Goals on the device through Chrome's Translator. False in the submission build. */
 declare const MEMOED_KOREAN_ON_DEVICE: boolean;
+declare const MEMOED_JUDGE_WORKSPACE_ORIGIN: string | null;

@@ -6,6 +6,14 @@
 
 export const SAMPLE_TODAY_LABEL = 'Thu, Nov 12, 2026';
 
+const carmelExcerpt = 'Carmel Beach is a scenic white-sand cove along Scenic Road, known for morning walks.';
+export const CARMEL_GUIDE_PREVIEW = {
+  id: 'src-judge-carmel-guide', kind: 'web', origin: 'savedWeb', placeId: null, judgePreview: true,
+  title: 'Carmel Beach Guide', siteName: 'Memoed sample', url: '/samples/carmel-guide',
+  excerpt: carmelExcerpt, articleParagraphs: [carmelExcerpt], highlightParagraph: 0,
+  dayLabel: 'Sample reading', timeLabel: 'Carmel', analysisStatus: 'saved-passage',
+};
+
 export const PLACES = {
   gyeongpo: { id: 'gyeongpo', name: 'Gyeongpo Beach', region: 'Gangneung' },
   gangmun: { id: 'gangmun', name: 'Gangmun Beach', region: 'Gangneung' },
