@@ -18,7 +18,22 @@
     <main class="judge-entry">
       <div>
         <h1>For judge</h1>
-        <p>Open the private link in the Devpost submission’s additional information to use Memoed.</p>
+        <section class="judge-install" aria-labelledby="chrome-install-title">
+          <h2 id="chrome-install-title">Install Memoed for Chrome</h2>
+          <p>Use desktop Google Chrome 157 or later.</p>
+          <a class="header-cta header-cta-preview" href="https://github.com/Two-Weeks-Team/memoed.app/releases/download/v0.1.0/memoed-chrome-on-device.zip">
+            Download Chrome ZIP
+          </a>
+          <ol>
+            <li>Extract the downloaded ZIP.</li>
+            <li>Open <code>chrome://extensions</code> and turn on <strong>Developer mode</strong>.</li>
+            <li>Choose <strong>Load unpacked</strong> and select the folder containing <code>manifest.json</code>.</li>
+          </ol>
+          <a class="judge-guide-link" href="https://github.com/Two-Weeks-Team/memoed.app/blob/main/docs/user/getting-started.md#chrome-extension-and-companion">
+            Chrome setup guide
+          </a>
+        </section>
+        <p class="judge-invitation">Judges can open the private link in the Devpost submission to enter the judge workspace.</p>
       </div>
       <img src="/assets/images/field-notes.webp" alt="" />
     </main>

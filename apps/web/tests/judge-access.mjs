@@ -61,14 +61,25 @@ for (const response of [await request(wrong), await request(ambiguous), await re
 }
 const notice = await request('/for-judge/');
 assert.equal(notice.status, 200);
-assert.match(await notice.text(), /Devpost/);
+const publicJudgePage = await notice.text();
+assert.match(publicJudgePage, /Devpost/);
+assert.match(publicJudgePage, /Install Memoed for Chrome/);
+assert.match(publicJudgePage, /\/releases\/download\/v0\.1\.0\/memoed-chrome-on-device\.zip/);
+assert.match(publicJudgePage, /Developer mode/);
+assert.match(publicJudgePage, /Load unpacked/);
 assert.equal(notice.headers.get('referrer-policy'), 'no-referrer');
 
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
   const preview = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await preview.goto(base.href);
-  await preview.getByTestId('header-workspace-cta').click();
+  const previewButton = preview.getByTestId('header-workspace-cta');
+  assert.equal((await previewButton.innerText()).trim(), 'Open Preview');
+  const colors = await preview.locator('.header-actions a').evaluateAll(links => links.map(link => getComputedStyle(link).backgroundColor));
+  assert.equal(colors.length, 2);
+  assert.ok(colors.every(color => color !== 'rgba(0, 0, 0, 0)'));
+  assert.notEqual(colors[0], colors[1]);
+  await previewButton.click();
   assert.equal(preview.url(), new URL(captureUrl, base).href);
   await preview.getByTestId('capture-note-btn').click();
   await preview.locator('#note-title-input').fill('Public preview note');
@@ -86,12 +97,16 @@ try {
     await page.goto(base.href);
     const button = page.locator('header').getByRole('link', { name: 'For judge', exact: true });
     await button.waitFor();
-    const bounds = await button.boundingBox();
-    assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width);
+    for (const link of [page.getByTestId('header-workspace-cta'), button]) {
+      const bounds = await link.boundingBox();
+      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width);
+    }
     await button.focus();
     await Promise.all([page.waitForURL('**/for-judge/'), page.keyboard.press('Enter')]);
     assert.equal(new URL(page.url()).pathname, '/for-judge/');
     await page.getByRole('heading', { name: 'For judge' }).waitFor();
+    await page.getByRole('heading', { name: 'Install Memoed for Chrome' }).waitFor();
+    assert.equal(await page.getByRole('link', { name: 'Download Chrome ZIP' }).isVisible(), true);
     await page.goto(invite.href);
     assert.equal(page.url(), new URL(judgeDestination, base).href);
     await page.getByRole('heading', { name: 'Install in Chrome', exact: true }).waitFor();

@@ -196,22 +196,21 @@ a {
   background: var(--accent);
 }
 
-.header-cta-secondary {
-  color: var(--ink);
-  background: transparent;
-}
-
-.header-cta-secondary:hover {
-  color: var(--ink);
-  background: var(--stone);
-}
-
-.header-cta-judge {
+.header-cta-preview {
   background: var(--accent);
 }
 
-.header-cta-judge:hover {
+.header-cta-preview:hover {
   background: var(--accent-hover);
+}
+
+.header-cta-judge {
+  color: var(--accent-hover);
+  background: #e8eefb;
+}
+
+.header-cta-judge:hover {
+  background: #dae5fa;
 }
 
 .judge-entry {
@@ -230,10 +229,35 @@ a {
   letter-spacing: -.045em;
 }
 
-.judge-entry p {
-  max-width: 32ch;
-  margin: 0;
-  font-size: 1.13rem;
+.judge-install h2 {
+  margin: 0 0 4px;
+  font-size: 1.25rem;
+}
+
+.judge-install p {
+  margin: 0 0 16px;
+  color: var(--muted);
+}
+
+.judge-install ol {
+  margin: 16px 0 12px;
+  padding-inline-start: 20px;
+}
+
+.judge-install li + li {
+  margin-top: 4px;
+}
+
+.judge-guide-link {
+  color: var(--accent);
+  text-underline-offset: 3px;
+}
+
+.judge-invitation {
+  margin: 24px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
 }
 
 .judge-entry img {
