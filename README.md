@@ -112,16 +112,32 @@ Memoed uses **Firebase AI Logic** to keep private personal memories on-device by
 The configured Chrome Cloud Companion displays the question and saved passage before sending. A hybrid question requires explicit consent and the on-device preference; sign-in, App Check, enrollment, and Authority permission still apply. The separate on-device Companion for the public ZIP runs `ONLY_ON_DEVICE` under a [no-cloud document policy](apps/companion/firebase.json#L15-L19). **Find evidence** and **Open original** always work independently of model access. ([Consent control](apps/companion/src/cloud-main.ts#L239-L257) · [Chrome local route](apps/companion/src/chrome-goal-run.ts#L97-L107))
 
 ```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif", "fontSize": "15px", "primaryColor": "#ffffff", "primaryBorderColor": "#D0D7DE", "primaryTextColor": "#1F2328", "lineColor": "#6E7781", "edgeLabelBackground": "#ffffff", "clusterBkg": "#F6F8FA", "clusterBorder": "#D0D7DE"}, "flowchart": {"curve": "stepAfter", "nodeSpacing": 70, "rankSpacing": 45, "padding": 18}}}%%
 flowchart TD
-    A["Consented Chrome hybrid question"] --> B["Sign-in, App Check, enrollment"]
-    B --> C["Authority scope and lease"]
-    C --> D{"Core selects mode"}
-    D -->|"Ready or API absent, if eligible"| E["PREFER_ON_DEVICE"]
-    D -->|"Other cloud-eligible requests"| F["ONLY_IN_CLOUD"]
-    E --> G["Valid reservation and SDK claim"]
-    F --> G
-    G --> H["Firebase AI Logic generation"]
-    H --> I["Verify provenance and return a checked answer"]
+    subgraph card[" "]
+        A("<b>Consented Chrome hybrid question</b>") --> B("Sign-in, App Check, enrollment")
+        B --> C("Authority scope and lease")
+        C --> D{"<b>Core selects mode</b>"}
+        D -->|"Ready or API absent, if eligible"| E("PREFER_ON_DEVICE")
+        D -->|"Other cloud-eligible requests"| F("ONLY_IN_CLOUD")
+        E --> G("Valid reservation and SDK claim → Firebase AI Logic")
+        F --> G
+        G --> H("<b>Verify provenance and return a checked answer</b>")
+    end
+    classDef step fill:#ffffff,stroke:#D0D7DE,stroke-width:1.5px,color:#1F2328
+    classDef decide fill:#ffffff,stroke:#8C959F,stroke-width:1.5px,color:#1F2328
+    classDef device fill:#EDF6EE,stroke:#2F6B3F,stroke-width:2px,color:#2F5D3A,font-family:ui-monospace,SFMono-Regular,Menlo,monospace,font-weight:bold
+    classDef cloud fill:#FBF3E4,stroke:#C07A2C,stroke-width:2px,color:#8A4B10,font-family:ui-monospace,SFMono-Regular,Menlo,monospace,font-weight:bold
+    classDef answer fill:#1B2420,stroke:#2F6B3F,stroke-width:2px,color:#ffffff
+    class A,B,C,G step
+    class D decide
+    class E device
+    class F cloud
+    class H answer
+    style card fill:#F6F8FA,stroke:#D0D7DE,stroke-width:1px
+    linkStyle 0,1,2,5,6,7 stroke:#6E7781,stroke-width:1.5px
+    linkStyle 3 stroke:#2F6B3F,stroke-width:2px
+    linkStyle 4 stroke:#C07A2C,stroke-width:2px
 ```
 
 If the local Prompt API is absent and the request meets fallback rules, Core keeps `PREFER_ON_DEVICE` so the pinned Web SDK takes its cloud branch. When the API exists but the model is unready or input is ineligible for the device, Core selects `ONLY_IN_CLOUD` if cloud checks pass. ([Core mode selection](crates/memoed-core/src/runtime/policy.rs#L435-L488) · [SDK fallback eligibility](crates/memoed-core/src/runtime/policy.rs#L340-L352) · [Scope & lease](apps/companion/src/cloud/cloud-goal-run.ts#L181-L204) · [Reservation & claim](apps/companion/src/cloud/cloud-goal-run.ts#L223-L260) · [Result verification](apps/companion/src/cloud/cloud-goal-run.ts#L262-L275))
