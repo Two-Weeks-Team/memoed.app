@@ -40,7 +40,9 @@ Record the image digest, public policy identifiers and hashes, and the exact cli
 
 ## Landing and sample workspace
 
-Build with the [web app instructions](../../apps/web/README.md). The Worker serves the landing page, the browser-local sample workspace and the Coastal journeys demo. The demo lease uses a SQLite Durable Object and its model route uses the bundled Companion SDK and Core WASM. Check the served source revision, `/`, `/workspace/` and `/demo/` in a fresh browser profile. On supported desktop Chrome, prepare the model, ask about a saved text, and verify the linked original. Confirm a waiting browser can enter once the current visitor ends the demo.
+Build with the [web app instructions](../../apps/web/README.md). In a fresh profile, check the served revision, the landing page, the [public Capture preview](https://memoed.app/workspace/?view=capture), and its sample links. The bare workspace and hosted `/demo/` lead anonymous visitors to the [installation guide](https://memoed.app/for-judge/). With a private invitation, check that the installed Chrome extension unlocks the existing workspace, then save and reopen a reading. Check model readiness before asking a question.
+
+The Coastal journeys room and its SQLite Durable Object can be tested with the [local legacy setup](../../apps/web/README.md). Confirm a waiting browser can enter once the current visitor ends the room.
 
 For staging, use a separate Worker route and authorized deployment credentials outside the repository. Archive the prior site output and deployment identity before the first room migration. [Web deployment and recovery](../../apps/web/README.md#deployment).
 

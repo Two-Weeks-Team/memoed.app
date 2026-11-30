@@ -2,21 +2,23 @@
 
 You are returning to Carmel and choosing a place for a dawn walk and somewhere to stay. A guide can suggest a walk. Your own notes record which end was crowded and what you said about the inn’s parking.
 
+The [public web preview](https://memoed.app/workspace/?view=capture) opens the workspace with sample records. For the installed judge experience, use the [private invitation instructions](#judge-walkthrough).
+
 ## Browser walkthrough
 
-Open [Coastal journeys](https://memoed.app/demo/). When the room says **Available**, choose **Start demo**. This walkthrough uses the supplied fictional samples and needs only a browser.
+Start the [local Coastal journeys room](#run-coastal-journeys-in-your-browser). When the room says **Available**, choose **Start demo**. This walkthrough uses the supplied fictional samples.
 
 1. **Find the two kinds of evidence.** Type `Carmel dawn` in **Search the collection**, keep **Source type** on **All records**, and choose **Find evidence**. **Carmel dawn guide clipping** says **Fictional saved reading** and recommends the north end. **Dawn at Carmel** says **Fictional personal note** and recommends the south end. The guide remains a reference and does not confirm a visit.
 2. **Compare the source and add it.** On **Carmel dawn guide clipping**, choose **Open original**. Compare the result excerpt with the saved text, including “Saved for comparison, not evidence of a visit.” **Open saved file** opens the underlying text. Choose **Add to preparation**. Under **Carmel this weekend**, the clipping's **View original** still opens it as **Fictional saved reading**.
 3. **Correct the dawn choice.** Under **Carmel this weekend**, choose **View original** on **Choose the dawn route**. Select **Correct**, replace the **Correction** text with “Try the south end after the point, past the tide pools.” and choose **Save correction**. Only **Choose the dawn route** shows **Needs review**. **Find a place with parking** and the guide choice stay the same. Choose **View original** again to compare the original ending “Try the south end.” with **Your correction**. **Review & update** accepts the new wording for that choice.
 
-Choose **End demo** when finished. If the expected cards are missing, clear any source filter by choosing **All records** and search for `Carmel dawn` again. If the collection does not open, end your session and use the independent workspace below. [Observed browser results](../evidence/README.md#what-ran).
+Choose **End demo** when finished. If the expected cards are missing, clear any source filter by choosing **All records** and search for `Carmel dawn` again. [Observed browser results](../evidence/README.md#what-ran).
 
 ## Run Coastal journeys in your browser
 
-The 170-record demo admits one visitor at a time for up to 10 minutes. The room closes after 60 seconds without an action plus a 10-second warning. Your temporary notes, answers and corrections are cleared when the room resets.
+Use the [local web setup](../../apps/web/README.md) with the legacy room flag, then open `http://127.0.0.1:8787/demo/`. The 170-record room admits one visitor at a time for up to 10 minutes. The room closes after 60 seconds without an action plus a 10-second warning. Your temporary notes, answers and corrections are cleared when the room resets.
 
-If the room is busy, open the [browser-local sample workspace with the Gyeongpo original](https://memoed.app/workspace/?q=gyeongpo+sunrise&open=src-w-sunrise). **Gyeongpo sunrise without the crowd** appears as **Saved reading · not a visit**, with the matching passage in its original. The independent workspace uses a different trip and data. For a separate Carmel room, use the [local web setup](../../apps/web/README.md). [Sample sources and rights](../../apps/web/assets/demo/CC0.md) · [Demo verification](../evidence/demo.md).
+The hosted `/demo/` link leads to the [judge entry](https://memoed.app/for-judge/). The [public Gyeongpo sample](https://memoed.app/workspace/?preview=1&view=memories&open=src-w-sunrise) opens the saved reading and original in the browser-local workspace. [Sample sources and rights](../../apps/web/assets/demo/CC0.md) · [Demo verification](../evidence/demo.md)
 
 ### Optional on-device answer in the browser demo
 
@@ -28,7 +30,11 @@ Open **Dawn at Carmel** and use **Ask on this device** with “Where did my note
 
 ## Judge walkthrough
 
-Use this separate installed Chrome path to save and check the supplied Carmel page. The earlier Chrome video scene saves a Gyeongpo article.
+In desktop Chrome 157 or later, open the private link in the Devpost submission. Download and load the judge ZIP from the workspace, then check the installation. Save the [Carmel Beach Guide](https://memoed.app/samples/carmel-guide) paragraph with the extension and choose **Open in workspace**. Ask about morning walks when the on-device model is ready, then reopen the original and choose **Locate passage**. [Full instructions](../user/getting-started.md#judge-access) · [Live verification](../evidence/judge-access.md#live-verification)
+
+## Public Chrome ZIP walkthrough
+
+Use the standalone release to save and check the supplied Carmel page. The earlier Chrome video scene saves a Gyeongpo article.
 
 1. Download `memoed-chrome-on-device.zip` from [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). Use the [Chrome setup guide](../user/getting-started.md#chrome-extension-and-companion) to load it in desktop Google Chrome 157 or later. For Gemini Nano 4, follow the [model setup and active identity check](../user/getting-started.md#chrome-extension-and-companion).
 2. Open the [hosted Carmel Beach Guide](https://memoed.app/samples/carmel-guide) in Chrome. Select its first paragraph, open Memoed, and choose **Save selection**.

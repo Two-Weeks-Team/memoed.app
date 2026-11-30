@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Memoed links answers to your saved originals. Its Firebase AI Logic paths use on-device models and cloud inference with consent." />
     <title>Memoed — Say it once. Find it later.</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/landing.css" />
@@ -79,6 +80,10 @@
             <!-- Live Typography & Interactive Voice Performance right on the hero canvas -->
             <div class="hero-content">
               <div class="hero-top-copy">
+                <p class="hero-firebase">
+                  <a href="https://github.com/Two-Weeks-Team/memoed.app#on-device-and-in-the-cloud-with-firebase-ai-logic">Firebase AI Logic</a>
+                  <span>On-device first. Cloud with consent.</span>
+                </p>
                 <h1 class="hero-title" id="hero-title">
                   Say it once.<br />
                   <em>Find it later.</em>
@@ -334,7 +339,7 @@
 
               <div class="clip-list" id="clip-list" aria-live="polite"></div>
 
-              <a class="clip-ws-link" href="/workspace/?view=memories&open=src-w-sunrise">
+              <a class="clip-ws-link" href="/workspace/?preview=1&view=memories&open=src-w-sunrise">
                 Open saved article →
               </a>
             </aside>
@@ -425,7 +430,7 @@
               Your originals,<br />
               <em>ready for Saturday.</em>
             </h2>
-            <a class="prep-head-link" href="/workspace/?view=preparation">
+            <a class="prep-head-link" href="/workspace/?preview=1&view=preparation">
               Open Preparation →
             </a>
           </div>
@@ -498,7 +503,7 @@
               <div class="preserved-item is-lived is-active-source" id="prep-src-voice">
                 <div class="preserved-top">
                   <span>My dawn note · Oct 25</span>
-                  <a href="/workspace/?view=preparation&open=src-gp-voice2">Open original →</a>
+                  <a href="/workspace/?preview=1&view=preparation&open=src-gp-voice2">Open original →</a>
                 </div>
                 <blockquote>
                   “Came at dawn and the north breakwater was packed with photographers. The south end would be better next time.”
@@ -508,7 +513,7 @@
               <div class="preserved-item is-reading" id="prep-src-article">
                 <div class="preserved-top">
                   <span>Tidewalk · Saved reading</span>
-                  <a href="/workspace/?view=preparation&open=src-w-sunrise">Open article →</a>
+                  <a href="/workspace/?preview=1&view=preparation&open=src-w-sunrise">Open article →</a>
                 </div>
                 <blockquote>
                   “In mid-November the sun rises around 7:00 a.m. at Gyeongpo Beach… the breakwater at the north end stays quieter than the pine-grove boardwalk.”
@@ -519,13 +524,13 @@
 
           <!-- Compact Companion Plan Row -->
           <div class="prep-companions">
-            <a class="companion-card" href="/workspace/?view=preparation&open=src-gm-photo">
+            <a class="companion-card" href="/workspace/?preview=1&view=preparation&open=src-gm-photo">
               <span class="comp-slot">Saturday · 10:30 AM</span>
               <strong>Revisit Gangmun seaside café before 2:00 p.m.</strong>
               <span class="comp-meta">Confirmed Aug 17 visit + Slow Coast queue note →</span>
             </a>
 
-            <a class="companion-card" href="/workspace/?view=preparation&open=src-wk-voice2" data-testid="prep-companion-packing">
+            <a class="companion-card" href="/workspace/?preview=1&view=preparation&open=src-wk-voice2" data-testid="prep-companion-packing">
               <span class="comp-slot">Packing · Before Nov 14</span>
               <strong>Pack a windbreaker with an adjustable hood and thermos lid</strong>
               <span class="comp-meta">Oct 27 note + packing checklist →</span>
@@ -556,8 +561,8 @@
             <span class="platform-fact">Local web workspace · iOS · Android · Chrome · Desktop</span>
             <nav class="workspace-jumps" aria-label="Workspace views">
               <a href="/workspace/?view=capture">Capture</a>
-              <a href="/workspace/?view=memories">Memories</a>
-              <a href="/workspace/?view=preparation">Preparation</a>
+              <a href="/workspace/?preview=1&view=memories">Memories</a>
+              <a href="/workspace/?preview=1&view=preparation">Preparation</a>
               <a href="/for-judge/">For judge</a>
             </nav>
           </div>

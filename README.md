@@ -1,14 +1,25 @@
 # Memoed
 
-Plan your next trip with photos, recordings, and saved reading you can trace back to their originals. Memoed keeps answers on the device by default with **Firebase AI Logic hybrid inference**, uses the cloud only with your consent, and links each answer back to the original it came from.
+## On-device and in the cloud with Firebase AI Logic
+
+Memoed helps you plan your next trip using your photos, voice notes, and saved reading. Ask a question and reopen the source that supports the answer.
+
+- **On-device.** A ready local model can answer from the saved passage. Chrome's `ONLY_ON_DEVICE` route keeps the question and passage on the device.
+- **In the cloud, with consent.** On an eligible Chrome hybrid route, Firebase AI Logic can fall back to Gemini in the cloud. Memoed shows the question and passage before asking permission for cloud token counting or generation. [Recorded Firebase AI Logic runs](docs/evidence/README.md#recorded-firebase-hybrid-runs)
 
 [![Firebase AI Logic](docs/assets/badges/firebase-ai-logic.svg)](#firebase-ai-logic-and-hybrid-inference) [![MIT license](docs/assets/badges/mit-license.svg)](LICENSE) [![v0.1.0 preview](docs/assets/badges/v0.1.0-preview.svg)](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0)
 
 Built for **#BuildHybridAI 2026** across Android, iOS, and Chrome. [Official rules](https://firebasehybridaihackathon.devpost.com/rules) · [Work period and prior work](docs/submission/work-period-and-prior-work.en.md)
 
-[**For judge**](https://memoed.app/for-judge/) · Use the private invitation in the Devpost testing instructions.
+[**Open Preview**](https://memoed.app/workspace/?view=capture) · [**For judge**](https://memoed.app/for-judge/) · [Hybrid routes](#firebase-ai-logic-hybrid-at-a-glance) · [Install and build](#try-it-now)
 
-[Hybrid routes](#firebase-ai-logic-hybrid-at-a-glance) · [Why a shared Rust Core](#why-a-shared-rust-core) · [Install and build](#try-it-now)
+Judges enter through the private Devpost link and install the supplied Chrome extension. The live workspace supports on-device questions when the English model is ready. Cloud comparison in that workspace is pending. [Judge setup](docs/user/getting-started.md#judge-access) · [Live status](docs/evidence/judge-access.md#live-verification)
+
+<a href="docs/assets/product/chrome-cloud-preview-consent.png"><img src="docs/assets/product/chrome-cloud-preview-consent.png" width="560" alt="The Chrome Cloud preview shows the saved Carmel Beach passage, the question, and the choice to consent to cloud use."></a>
+
+*Chrome Cloud preview consent for the Carmel reading.* The recorded on-device run answered from that passage and reopened the original. [On-device run and reopened source](docs/evidence/README.md#chrome) · [Cloud preview and access](docs/user/getting-started.md#chrome-cloud-preview)
+
+## How it works in 30 seconds
 
 <p>
   <a href="docs/assets/product/android-carmel-search.webp"><img src="docs/assets/product/android-carmel-search.webp" align="top" width="31%" alt="Android search results with View original and Add to preparation."></a>
@@ -16,9 +27,7 @@ Built for **#BuildHybridAI 2026** across Android, iOS, and Chrome. [Official rul
   <a href="docs/assets/product/chrome-save-coastal-reading.webp"><img src="docs/assets/product/chrome-save-coastal-reading.webp" align="top" width="31%" alt="Chrome saves a highlighted Gyeongpo passage as reading."></a>
 </p>
 
-[Android preview](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) · [iOS source and build](apps/ios/README.md) · [Chrome walkthrough](docs/demo/README.md#judge-walkthrough)
-
-## How it works in 30 seconds
+[Android preview](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) · [iOS source and build](apps/ios/README.md) · [Chrome walkthrough](docs/demo/README.md#public-chrome-zip-walkthrough)
 
 1. **Save.** Capture a photo, recording, or note on mobile, or save a selected passage as reading in Chrome. Memoed stores the original first.
 2. **Check the source.** Check whether a result comes from a personal note or saved reading, then open the source that supports it.
@@ -103,12 +112,12 @@ The [tracked Rust files under `crates/`](https://github.com/Two-Weeks-Team/memoe
 | --- | --- |
 | **Android** [APK setup](docs/user/getting-started.md#android) | Local capture and original lookup in the ARM64 preview APK. The APK ships without Firebase. AI requires a separately configured Debug build. Installation and first launch were checked on an Android 16 emulator. [Device runs and SDK code](docs/evidence/README.md#android) |
 | **iOS** [Source and simulator build](apps/ios/README.md#build-for-an-ios-simulator) | Build the local library and preparation flow from source. Sign with your own development provisioning for an iPhone. There is no downloadable IPA. [Simulator and configured iPhone runs](docs/evidence/README.md#ios) |
-| **Chrome on-device** [Carmel walkthrough](docs/demo/README.md#judge-walkthrough) | Save reading and reopen its highlighted original. Answers need supported desktop Chrome and a ready English model. The ZIP answered in a fresh Chrome 158 profile without Google sign-in. [Model and run evidence](docs/evidence/README.md#chrome) |
+| **Chrome on-device** [Public ZIP walkthrough](docs/demo/README.md#public-chrome-zip-walkthrough) | Save reading and reopen its highlighted original. Answers need supported desktop Chrome and a ready English model. The ZIP answered in a fresh Chrome 158 profile without Google sign-in. [Model and run evidence](docs/evidence/README.md#chrome) |
 | **Chrome Cloud preview** [Setup and access conditions](docs/user/getting-started.md#chrome-cloud-preview) | The separate ZIP opens the consent screen. Cloud access depends on eligible sign-in, App Check, enrollment and consent. New-user sign-in and Cloud generation were unverified. |
 
-The [Coastal journeys verification](docs/evidence/demo.md) documents how search across 170 records, reopening originals, and corrections work in the browser.
+The [Coastal journeys verification](docs/evidence/demo.md) documents an earlier browser run of search across 170 records, reopening originals, and corrections. Use the [local setup](docs/demo/README.md#run-coastal-journeys-in-your-browser) to repeat that room workflow.
 
-Start with the [Chrome Carmel walkthrough](docs/demo/README.md#judge-walkthrough) or the [mobile preparation and correction walkthrough](docs/demo/README.md#check-what-a-correction-changes). For model access, follow the [Android configured Debug](docs/user/getting-started.md#android), [iOS source and signing](docs/user/getting-started.md#ios), or [Chrome model setup](docs/user/getting-started.md#chrome-extension-and-companion). [Chrome Cloud preview and access requirements](docs/user/getting-started.md#chrome-cloud-preview). The [v0.1.0 release](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) provides the Android APK and Chrome ZIPs. [Build from source](docs/build/README.md).
+Start with the [Chrome Carmel walkthrough](docs/demo/README.md#public-chrome-zip-walkthrough) or the [mobile preparation and correction walkthrough](docs/demo/README.md#check-what-a-correction-changes). For model access, follow the [Android configured Debug](docs/user/getting-started.md#android), [iOS source and signing](docs/user/getting-started.md#ios), or [Chrome model setup](docs/user/getting-started.md#chrome-extension-and-companion). [Chrome Cloud preview and access requirements](docs/user/getting-started.md#chrome-cloud-preview). The [v0.1.0 release](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) provides the Android APK and Chrome ZIPs. [Build from source](docs/build/README.md).
 
 ## What we learned
 
@@ -121,9 +130,9 @@ Start with the [Chrome Carmel walkthrough](docs/demo/README.md#judge-walkthrough
 
 Memoed is for people who travel often and draw on their own records and saved reading when planning a return.
 
-In a 2001 observational study of how people saved web information, participants used several tools, and many participants' browser bookmarks gave them little context or reminder of why a page mattered. [Jones, Bruce and Dumais, CIKM 2001](https://www.microsoft.com/en-us/research/publication/keeping-found-things-found-web/)
+In a 2001 observational study of how people saved web information, participants used several tools, and many participants' browser bookmarks gave them little context or reminder of why a page mattered. [Jones, Bruce and Dumais, CIKM 2001, in the author’s bibliography](https://faculty.washington.edu/williamj/publications.htm)
 
-A 2003 study brought previously seen personal information into one search index and found that time and people helped users retrieve it. [Dumais et al., SIGIR 2003](https://www.microsoft.com/en-us/research/publication/stuff-ive-seen-a-system-for-personal-information-retrieval-and-re-use/)
+A 2003 study brought previously seen personal information into one search index and found that time and people helped users retrieve it. [Dumais et al., SIGIR 2003](https://cutrell.org/papers/SISCore-SIGIR2003.pdf)
 
 For the next trip, Memoed distinguishes personal notes from saved reading and takes you back to the source. A correction flags the affected preparation choice. Supported, configured builds can answer eligible questions on-device.
 
@@ -135,7 +144,7 @@ You’re returning to Carmel and choosing where to walk at dawn and where to sta
 | Dawn route | “Try the south end” → Adding “past the tide pools” flags the selection for review. Reopen the original for the earlier wording. |
 | Where to stay | Avoid the inn’s parking → The parking selection stays in the plan while you review dawn. |
 
-[Carmel guide question](docs/demo/README.md#judge-walkthrough) · [Mobile correction walkthrough](docs/demo/README.md#check-what-a-correction-changes)
+[Carmel guide question](docs/demo/README.md#public-chrome-zip-walkthrough) · [Mobile correction walkthrough](docs/demo/README.md#check-what-a-correction-changes)
 
 ## Challenges
 
@@ -176,7 +185,7 @@ In a separate v0.1.0 Chrome trial without Google sign-in, we asked “What does 
 
 **Open original** reopened the saved guide and highlighted the same paragraph. You can check the wording yourself and see where the recommendation came from. [Original guide](https://memoed.app/samples/carmel-guide) · [Release receipt](https://github.com/Two-Weeks-Team/memoed.app/releases/download/v0.1.0/source-preview-manifest.json) · [Observation and source code](docs/evidence/README.md#chrome)
 
-**Video scenes in the screenshots above.** *00:24* Chrome saves the Gyeongpo article as reading with a link to its highlighted source ([save and reopen the Carmel sample](docs/demo/README.md#judge-walkthrough)). *01:14* Android search offers View original and Add to preparation ([reopened Fold8 recording](docs/evidence/README.md#product-screens)). *00:47* iOS selects trip notes to bring along ([preparation walkthrough](docs/demo/README.md#check-what-a-correction-changes)).
+**Video scenes in the screenshots above.** *00:24* Chrome saves the Gyeongpo article as reading with a link to its highlighted source ([save and reopen the Carmel sample](docs/demo/README.md#public-chrome-zip-walkthrough)). *01:14* Android search offers View original and Add to preparation ([reopened Fold8 recording](docs/evidence/README.md#product-screens)). *00:47* iOS selects trip notes to bring along ([preparation walkthrough](docs/demo/README.md#check-what-a-correction-changes)).
 
 <p>
   <img src="docs/assets/product/video-question-source-choices.webp" align="top" width="370" alt="Presentation illustration alongside the question: a roadside photo, your own Carmel words, and a saved article are shown as three distinct kinds of evidence.">

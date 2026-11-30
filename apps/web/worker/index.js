@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { seedRevision } from '../assets/demo/corpus.json';
+import { INITIAL_SOURCES } from '../src/workspace/data.js';
 import { createDemoRoomPolicy } from './demo-room.js';
 import { isJudge, judgeDenied, judgeDestination, judgeEntry, judgeRedirect, privateJudgeResponse } from './judge-access.js';
 import { forwardJudgeAuthority } from './judge-authority.js';
@@ -21,6 +22,26 @@ const workspaceClientAssets = new Set([
   '/workspace/source-question.js',
   '/workspace/open-goal.js',
 ]);
+
+const publicSampleIds = new Set(INITIAL_SOURCES.map(source => source.id));
+const publicPreviewParams = new Set(['preview', 'view', 'open', 'q']);
+
+function isWorkspacePreview(url) {
+  if (url.pathname !== '/workspace/') return false;
+  if (url.search === '?view=capture') return true;
+
+  const params = url.searchParams;
+  if (params.get('preview') !== '1') return false;
+  if ([...params.keys()].some(key => !publicPreviewParams.has(key) || params.getAll(key).length !== 1)) return false;
+
+  const sourceId = params.get('open');
+  if (sourceId !== null && !publicSampleIds.has(sourceId)) return false;
+
+  const view = params.get('view');
+  const query = params.get('q');
+  if (query !== null) return view === null && query.length > 0 && query.length <= 140;
+  return view === 'memories' || view === 'preparation';
+}
 
 function json(value, status = 200, extra = {}) {
   return Response.json(value, { status, headers: { 'Cache-Control': 'no-store', ...extra } });
@@ -150,8 +171,7 @@ export default {
     const api = /^\/api\/(?:demo|judge)(?:\/|$)/.test(path);
     if (!workspace && !legacy && !api) return env.ASSETS.fetch(request);
 
-    const capturePreview = url.pathname === '/workspace/' && url.search === '?view=capture';
-    if ((request.method === 'GET' || request.method === 'HEAD') && (capturePreview || workspaceClientAssets.has(path))) {
+    if ((request.method === 'GET' || request.method === 'HEAD') && (isWorkspacePreview(url) || workspaceClientAssets.has(path))) {
       return env.ASSETS.fetch(request);
     }
 

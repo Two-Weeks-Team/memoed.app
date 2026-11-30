@@ -64,8 +64,8 @@ export function createSourceQuestion(confirmInstallation) {
         ? 'Firebase AI Logic hybrid · cloud generation' : title, result);
     }
     if (!current.results.has('device')) appendText(output, 'p', 'On-device-only answer pending for this passage and question.');
-    if (!current.results.has('prefer')) appendText(output, 'p', 'Firebase AI Logic hybrid answer pending.');
-    if (!current.results.has('cloud')) appendText(output, 'p', 'Cloud generation pending.');
+    if (current.cloudEnabled && !current.results.has('prefer')) appendText(output, 'p', 'Firebase AI Logic hybrid answer pending.');
+    if (current.cloudEnabled && !current.results.has('cloud')) appendText(output, 'p', 'Cloud generation pending.');
     if (current.results.size === 3) appendText(output, 'p', 'Open the original and locate the saved passage to finish the comparison.');
   }
   function mount(container, source) {
@@ -87,6 +87,9 @@ export function createSourceQuestion(confirmInstallation) {
       </div>
       <p role="status" data-readiness>Checking the English on-device model…</p>
       <a href="/workspace/companion/local/" target="_blank" rel="noopener" data-prepare hidden>Prepare English on-device model</a>
+      <p data-cloud-status hidden>Cloud comparison is currently unavailable in this workspace.
+        <a href="https://github.com/Two-Weeks-Team/memoed.app/blob/main/docs/evidence/README.md#recorded-firebase-hybrid-runs" target="_blank" rel="noopener">See recorded Firebase AI Logic runs</a>.
+      </p>
       <div role="status" data-result></div>`;
     const active = current;
     const input = container.querySelector('input');
@@ -170,7 +173,9 @@ export function createSourceQuestion(confirmInstallation) {
     local.onclick = () => { if (available) void start('/workspace/companion/local/', 'memoed-judge-local-v1'); };
     const cloud = container.querySelector('[data-cloud]');
     const cloudPath = document.documentElement.dataset.judgeCloud;
+    current.cloudEnabled = Boolean(cloudPath);
     cloud.hidden = !cloudPath;
+    container.querySelector('[data-cloud-status]').hidden = Boolean(cloudPath);
     if (cloudPath) cloud.onclick = () => void start(cloudPath, 'memoed-judge-cloud-v1');
     container.querySelector('[data-stop]').onclick = () => {
       if (active.pending) {

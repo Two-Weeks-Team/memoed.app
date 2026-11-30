@@ -357,6 +357,26 @@ a {
   gap: 18px;
 }
 
+.hero-firebase {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+  row-gap: 4px;
+  color: #e7edf5;
+  font-size: clamp(13px, 1.05vw, 15px);
+  line-height: 1.35;
+}
+
+.hero-firebase a {
+  padding-left: 9px;
+  border-left: 2px solid #ffbd73;
+  color: #fff1dc;
+  font-weight: 700;
+  text-underline-offset: 3px;
+}
+
 .hero-title {
   margin: 0;
   font-family: var(--serif);
@@ -2134,6 +2154,10 @@ a {
   }
   .hero-top-copy {
     gap: 8px;
+  }
+  .hero-firebase {
+    position: absolute;
+    inset: auto 16px calc(100% + 8px);
   }
   .hero-intro {
     font-size: 14px;

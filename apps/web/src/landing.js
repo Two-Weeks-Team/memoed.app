@@ -809,7 +809,7 @@ const OTHER_MODALITIES = {
     crop: '80% 26%',
     badge: 'Voice memo · Aug 17, 2025 · 00:00–00:08',
     quote: '“The café by the sea at Gangmun was lovely. Quiet — I want to come back.”',
-    href: '/workspace/?view=memories&open=src-gm-voice2',
+    href: '/workspace/?preview=1&view=memories&open=src-gm-voice2',
     cta: 'Open voice original →',
   },
   photo: {
@@ -818,7 +818,7 @@ const OTHER_MODALITIES = {
     crop: 'center 56%',
     badge: 'Photo · Gangmun Beach · Confirmed visit',
     quote: 'Seaside café terrace overlooking Gangmun Beach (Aug 17, 2025).',
-    href: '/workspace/?view=memories&open=src-gm-photo',
+    href: '/workspace/?preview=1&view=memories&open=src-gm-photo',
     cta: 'Open photo original →',
   },
   note: {
@@ -827,7 +827,7 @@ const OTHER_MODALITIES = {
     crop: 'center 50%',
     badge: 'Quick note · Nov 5, 2026',
     quote: '“Buy before leaving on the 14th: windbreaker, thermos lid.”',
-    href: '/workspace/?view=memories&open=src-wk-note',
+    href: '/workspace/?preview=1&view=memories&open=src-wk-note',
     cta: 'Open note →',
   },
 };
@@ -1016,8 +1016,8 @@ const EVIDENCE_RECORDS = {
     crop: 'center 56%',
     quote: '“The café by the sea at Gangmun was lovely. Quiet — I want to come back.”',
     links: [
-      { label: 'Open photo original →', href: '/workspace/?view=memories&open=src-gm-photo' },
-      { label: 'Open voice note (00:00–00:08) →', href: '/workspace/?view=memories&open=src-gm-voice2' },
+      { label: 'Open photo original →', href: '/workspace/?preview=1&view=memories&open=src-gm-photo' },
+      { label: 'Open voice note (00:00–00:08) →', href: '/workspace/?preview=1&view=memories&open=src-gm-voice2' },
     ],
   },
   sokcho: {
@@ -1026,7 +1026,7 @@ const EVIDENCE_RECORDS = {
     alt: 'Overcast red lighthouse near Sokcho Beach sent by a friend',
     crop: 'center 44%',
     quote: 'Friend wrote: “The raw fish by Sokcho Beach was great. You should go sometime.”',
-    links: [{ label: 'Open shared record →', href: '/workspace/?view=memories&open=src-sc-photo' }],
+    links: [{ label: 'Open shared record →', href: '/workspace/?preview=1&view=memories&open=src-sc-photo' }],
   },
   dawn: {
     kicker: 'My recording · Gyeongpo Beach · Oct 25, 2026',
@@ -1035,8 +1035,8 @@ const EVIDENCE_RECORDS = {
     crop: 'center 46%',
     quote: '“Came at dawn and the north breakwater was packed with photographers. The south end would be better next time.”',
     links: [
-      { label: 'Open dawn voice note →', href: '/workspace/?view=preparation&open=src-gp-voice2' },
-      { label: 'Open Gyeongpo photo →', href: '/workspace/?view=memories&open=src-gp-photo' },
+      { label: 'Open dawn voice note →', href: '/workspace/?preview=1&view=preparation&open=src-gp-voice2' },
+      { label: 'Open Gyeongpo photo →', href: '/workspace/?preview=1&view=memories&open=src-gp-photo' },
     ],
   },
   tidewalk: {
@@ -1046,7 +1046,7 @@ const EVIDENCE_RECORDS = {
     crop: 'center 54%',
     quote:
       '“In mid-November the sun rises around 7:00 a.m. at Gyeongpo Beach; the sky begins to shift from slate to pale apricot about thirty minutes earlier, and the breakwater at the north end stays quieter than the pine-grove boardwalk.”',
-    links: [{ label: 'Open saved article →', href: '/workspace/?view=memories&open=src-w-sunrise' }],
+    links: [{ label: 'Open saved article →', href: '/workspace/?preview=1&view=memories&open=src-w-sunrise' }],
   },
   parkingMine: {
     kicker: 'My recording · Aug 16, 2025 · 10:30 PM',
@@ -1054,7 +1054,7 @@ const EVIDENCE_RECORDS = {
     alt: 'Small paved lodging car park beside coastal pine trees',
     crop: 'center 56%',
     quote: "“The lodging car park was too narrow, it was a pain. Next time let's book somewhere with more parking.”",
-    links: [{ label: 'Open voice transcript →', href: '/workspace/?q=lodging+parking&open=src-np-voice' }],
+    links: [{ label: 'Open voice transcript →', href: '/workspace/?preview=1&q=lodging+parking&open=src-np-voice' }],
   },
   parkingListing: {
     kicker: 'Saved listing · Seaforest Stay · Nov 10, 2026',
@@ -1062,7 +1062,7 @@ const EVIDENCE_RECORDS = {
     alt: 'Small paved lodging car park beside coastal pine trees',
     crop: 'center 56%',
     quote: '“Parking is 8 spaces in front of the building, first come first served; large cars struggle to fit.”',
-    links: [{ label: 'Open saved listing →', href: '/workspace/?q=lodging+parking&open=src-w-lodging' }],
+    links: [{ label: 'Open saved listing →', href: '/workspace/?preview=1&q=lodging+parking&open=src-w-lodging' }],
   },
 };
 
@@ -1081,7 +1081,7 @@ const ASK_SCENARIOS = {
         crop: 'center 56%',
         quote: '“The café by the sea at Gangmun was lovely. Quiet — I want to come back.”',
         evidenceId: 'gangmun',
-        href: '/workspace/?view=memories&open=src-gm-photo',
+        href: '/workspace/?preview=1&view=memories&open=src-gm-photo',
         linkText: 'Open original →',
       },
       {
@@ -1095,7 +1095,7 @@ const ASK_SCENARIOS = {
         crop: 'center 44%',
         quote: 'Friend wrote: “The raw fish by Sokcho Beach was great. You should go sometime.”',
         evidenceId: 'sokcho',
-        href: '/workspace/?view=memories&open=src-sc-photo',
+        href: '/workspace/?preview=1&view=memories&open=src-sc-photo',
         linkText: 'Open source →',
       },
     ],
@@ -1114,7 +1114,7 @@ const ASK_SCENARIOS = {
         crop: 'center 56%',
         quote: "“The lodging car park was too narrow, it was a pain. Next time let's book somewhere with more parking.”",
         evidenceId: 'parkingMine',
-        href: '/workspace/?q=lodging+parking&open=src-np-voice',
+        href: '/workspace/?preview=1&q=lodging+parking&open=src-np-voice',
         linkText: 'Open original →',
       },
       {
@@ -1128,7 +1128,7 @@ const ASK_SCENARIOS = {
         crop: 'center 56%',
         quote: '“Parking is 8 spaces in front of the building, first come first served; large cars struggle to fit.”',
         evidenceId: 'parkingListing',
-        href: '/workspace/?q=lodging+parking&open=src-w-lodging',
+        href: '/workspace/?preview=1&q=lodging+parking&open=src-w-lodging',
         linkText: 'Open listing →',
       },
     ],
@@ -1147,7 +1147,7 @@ const ASK_SCENARIOS = {
         crop: 'center 46%',
         quote: '“Came at dawn and the north breakwater was packed with photographers. The south end would be better next time.”',
         evidenceId: 'dawn',
-        href: '/workspace/?view=preparation&open=src-gp-voice2',
+        href: '/workspace/?preview=1&view=preparation&open=src-gp-voice2',
         linkText: 'Open original →',
       },
       {
@@ -1162,7 +1162,7 @@ const ASK_SCENARIOS = {
         quote:
           '“In mid-November the sun rises around 7:00 a.m. at Gyeongpo Beach… the breakwater at the north end stays quieter than the pine-grove boardwalk.”',
         evidenceId: 'tidewalk',
-        href: '/workspace/?view=memories&open=src-w-sunrise',
+        href: '/workspace/?preview=1&view=memories&open=src-w-sunrise',
         linkText: 'Open article →',
       },
     ],

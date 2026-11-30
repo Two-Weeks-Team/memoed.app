@@ -4,7 +4,7 @@ Use a clean Chrome profile or a device you own. The [Carmel walkthrough](../demo
 
 | Surface | Start here | What you can verify |
 | --- | --- | --- |
-| [Coastal journeys](../demo/README.md#run-coastal-journeys-in-your-browser) | Open the public demo or run a separate local room. | Search, open an original and review a preparation. A ready English model in supported desktop Chrome can answer about an opened text original. |
+| [Web preview](https://memoed.app/workspace/?view=capture) | Open the browser-local workspace. | Capture, search, open an original, and review a sample preparation. |
 | [Chrome extension and Companion](#chrome-extension-and-companion) | Load the on-device ZIP in desktop Google Chrome 157 or later. | Search and reopen a saved passage. An English model generated a verified answer in a signed-out profile. The active model generation is unknown. |
 | [Android](#android) | Install the signed preview on ARM64 Android 8.0 (API 26) or later. | Capture, search and review corrections offline. A separately configured Fold8 Debug build ran Gemini Nano 4 through Firebase AI Logic. |
 | [iOS](#ios) | Build from source and sign for your own device. | Build for iOS 26 or later. Apple Foundation Models needs iOS 27 or later in Memoed and a ready system model. Firebase cloud is Debug-only. |
@@ -17,13 +17,15 @@ Open the private link in the Devpost submission details in desktop Google Chrome
 2. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select the extracted folder. Return to the workspace and choose **Check installation**.
 3. Open **Carmel Beach Guide**, select the passage about morning walks, and open Memoed from the Chrome toolbar. Choose **Save selection** and then **Open in workspace** on that reading.
 4. Prepare the English on-device model when prompted. If Chrome requires it, enable **Gemma 4 for Built-in AI** in `chrome://flags` and restart Chrome. Follow the [Chrome Prompt API setup guide](https://developer.chrome.com/docs/ai/prompt-api).
-5. Ask the same question in **On-device only** and **Try hybrid with cloud consent**. Read the question and reading before choosing whether to send them. For a separate cloud answer, clear the device-first option in the consent screen. Reopen the original and use **Locate passage** from Memoed on the page.
+5. When the model reports ready, choose **On-device only**. Reopen the original and use **Locate passage** from Memoed on the page. You can verify the passage while waiting for a ready model.
+
+Cloud comparison is pending in the live judge workspace. The separate [Chrome Cloud preview](#chrome-cloud-preview) documents the consent screen, eligibility, and recorded cloud execution.
 
 ## Chrome extension and Companion
 
 1. Extract `memoed-chrome-on-device.zip` from [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). The `memoed-chrome-source-preview.zip` provides the reading and original workflow.
 2. In `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select the folder containing `manifest.json`.
-3. Save the guide paragraph and follow the [Carmel walkthrough](../demo/README.md#judge-walkthrough). For Gemini Nano 4 on a supported device, enable **Gemma 4 for Built-in AI** in `chrome://flags` and relaunch. Open the Companion and choose **Prepare English on-device model**. Initial model delivery requires a compatible desktop and network access. If Chrome says internal debugging pages are disabled, open `chrome://chrome-urls` and select **Enable internal debugging pages**, then return to `chrome://on-device-internals` and check the active model identity under **Broker State**. [Official hackathon FAQ](https://firebasehybridaihackathon.devpost.com/details/faqs) · [Chrome model setup and requirements](https://developer.chrome.com/docs/ai/get-started).
+3. Save the guide paragraph and follow the [public ZIP walkthrough](../demo/README.md#public-chrome-zip-walkthrough). For Gemini Nano 4 on a supported device, enable **Gemma 4 for Built-in AI** in `chrome://flags` and relaunch. Open the Companion and choose **Prepare English on-device model**. Initial model delivery requires a compatible desktop and network access. If Chrome says internal debugging pages are disabled, open `chrome://chrome-urls` and select **Enable internal debugging pages**, then return to `chrome://on-device-internals` and check the active model identity under **Broker State**. [Official hackathon FAQ](https://firebasehybridaihackathon.devpost.com/details/faqs) · [Chrome model setup and requirements](https://developer.chrome.com/docs/ai/get-started).
 4. Ask the English question when the model is ready. Choose **Open original** in Memoed to return to the same passage. If Chrome opens a new tab, click Memoed there and choose **Locate passage**. **Find evidence** and **Open original** are available with an unready model.
 
 The on-device package opens the existing HTTPS Companion and keeps the passage on the device during generation. The earlier English answer and original are verified. The active model generation in that run is unknown. Later preparation in a separate profile with the Gemma 4 flag enabled did not finish. [Chrome evidence](../evidence/README.md#chrome) · [Cloud setup](#cloud-questions).

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-import { judgeDestination, judgeTestUrl } from './judge-session.mjs';
+import { enterJudge, judgeDestination, judgeTestUrl } from './judge-session.mjs';
 
 const base = new URL(process.argv[2]);
 const invite = judgeTestUrl(base);
@@ -14,6 +14,21 @@ assert.match(await publicCapture.text(), /<title>Memoed — Workspace<\/title>/)
 assert.equal(getCookie(publicCapture), undefined);
 assert.equal((await request(captureUrl, { method: 'HEAD' })).status, 200);
 assert.equal((await request('/workspace/workspace.js')).status, 200);
+
+const publicSamples = [
+  '/workspace/?preview=1&view=memories',
+  '/workspace/?preview=1&view=memories&open=src-w-sunrise',
+  '/workspace/?preview=1&view=preparation',
+  '/workspace/?preview=1&view=preparation&open=src-gp-voice2',
+  '/workspace/?preview=1&q=lodging+parking&open=src-np-voice',
+];
+for (const path of publicSamples) {
+  const response = await request(path);
+  assert.equal(response.status, 200, path);
+  const html = await response.text();
+  assert.match(html, /<title>Memoed — Workspace<\/title>/);
+  assert.doesNotMatch(html, /data-judge-locked/);
+}
 
 const entries = await Promise.all([request(invite), request(invite)]);
 for (const entry of entries) {
@@ -33,7 +48,9 @@ assert.match(await admitted.text(), /Memoed — Workspace/);
 assert.equal((await request('/demo/', { headers: { Cookie: cookie } })).headers.get('location'), judgeDestination);
 
 for (const path of ['/workspace/', '/workspace', '/workspace.html', '/workspace/index.html', '/%77orkspace/',
-  '/workspace/?view=memories', '/workspace/?view=preparation', '/workspace/?view=capture&view=memories', '/demo/']) {
+  '/workspace/?view=memories', '/workspace/?view=preparation', '/workspace/?view=capture&view=memories',
+  '/workspace/?preview=1&view=memories&open=src-judge-carmel-guide',
+  '/workspace/?preview=1&view=memories&view=preparation', '/demo/']) {
   const response = await request(path);
   assert.equal(response.status, 303, path);
   assert.equal(response.headers.get('location'), '/for-judge/');
@@ -74,9 +91,11 @@ assert.match(publicJudgePage, /#ios-source-and-signing/);
 assert.equal(notice.headers.get('referrer-policy'), 'no-referrer');
 
 const browser = await chromium.launch({ channel: 'chrome' });
+const ignoreHTTPSErrors = base.hostname === 'localhost';
 try {
-  const preview = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const preview = await browser.newPage({ viewport: { width: 1440, height: 900 }, ignoreHTTPSErrors });
   await preview.goto(base.href);
+  await preview.getByText('Firebase AI Logic', { exact: true }).waitFor();
   const previewButton = preview.getByTestId('header-workspace-cta');
   assert.equal((await previewButton.innerText()).trim(), 'Open Preview');
   const colors = await preview.locator('.header-actions a').evaluateAll(links => links.map(link => getComputedStyle(link).backgroundColor));
@@ -94,10 +113,12 @@ try {
   await preview.getByTestId('nav-memories').click();
   await preview.getByText('Public preview note', { exact: true }).first().waitFor();
   assert.equal(await preview.getByRole('heading', { name: 'Install in Chrome' }).isVisible(), false);
+  await preview.goto(new URL(publicSamples[1], base).href);
+  await preview.getByTestId('rail-source-title').filter({ hasText: 'Gyeongpo sunrise without the crowd' }).waitFor();
   await preview.close();
 
   for (const width of [320, 390, 1440]) {
-    const page = await browser.newPage({ viewport: { width, height: 900 } });
+    const page = await browser.newPage({ viewport: { width, height: 900 }, ignoreHTTPSErrors });
     await page.goto(base.href);
     const button = page.locator('header').getByRole('link', { name: 'For judge', exact: true });
     await button.waitFor();
@@ -115,7 +136,8 @@ try {
     assert.equal(await page.getByRole('link', { name: 'Build with Xcode' }).isVisible(), true);
     await page.waitForLoadState('load');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
-    await page.goto(invite.href);
+    await enterJudge(page.context(), base);
+    await page.goto(new URL(judgeDestination, base).href);
     assert.equal(page.url(), new URL(judgeDestination, base).href);
     await page.getByRole('heading', { name: 'Install in Chrome', exact: true }).waitFor();
     assert.equal(await page.getByTestId('nav-capture').isVisible(), false);
