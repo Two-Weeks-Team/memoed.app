@@ -5,7 +5,7 @@
 Memoed helps you plan your next trip using your photos, voice notes, and saved reading. Ask a question and reopen the source that supports the answer.
 
 - **On-device.** A ready local model can answer from the saved passage. Chrome's `ONLY_ON_DEVICE` route keeps the question and passage on the device.
-- **In the cloud, with consent.** On an eligible Chrome hybrid route, Firebase AI Logic can fall back to Gemini in the cloud. Memoed shows the question and passage before asking permission for cloud token counting or generation. [Recorded Firebase AI Logic runs](docs/evidence/README.md#recorded-firebase-hybrid-runs)
+- **In the cloud, with consent.** On an eligible Chrome hybrid route, Firebase AI Logic can fall back to Gemini in the cloud. Memoed shows the question and passage before asking permission for cloud token counting or generation. [Recorded Firebase AI Logic runs](https://github.com/Two-Weeks-Team/memoed.app/tree/main/docs/evidence#recorded-firebase-hybrid-runs)
 
 [![Firebase AI Logic](docs/assets/badges/firebase-ai-logic.svg)](#firebase-ai-logic-and-hybrid-inference) [![MIT license](docs/assets/badges/mit-license.svg)](LICENSE) [![v0.1.0 preview](docs/assets/badges/v0.1.0-preview.svg)](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0)
 
@@ -13,7 +13,7 @@ Built for **#BuildHybridAI 2026** across Android, iOS, and Chrome. [Official rul
 
 [**Open Preview**](https://memoed.app/workspace/?view=capture) · [**For judge**](https://memoed.app/for-judge/) · [Hybrid routes](#firebase-ai-logic-hybrid-at-a-glance) · [Install and build](#try-it-now)
 
-Judges enter through the private Devpost link and install the supplied Chrome extension. The live workspace supports on-device questions when the English model is ready. Cloud comparison in that workspace is pending. [Judge setup](docs/user/getting-started.md#judge-access) · [Live status](docs/evidence/judge-access.md#live-verification)
+Judges enter through the private Devpost link and install the supplied Chrome extension. The live workspace supports on-device questions when the English model is ready. Cloud comparison in that workspace is pending. [Judge setup](https://github.com/Two-Weeks-Team/memoed.app/tree/main/docs/user/getting-started.md#judge-access) · [Live status](https://github.com/Two-Weeks-Team/memoed.app/tree/main/docs/evidence/judge-access.md#live-verification)
 
 <a href="docs/assets/product/chrome-cloud-preview-consent.png"><img src="docs/assets/product/chrome-cloud-preview-consent.png" width="560" alt="The Chrome Cloud preview shows the saved Carmel Beach passage, the question, and the choice to consent to cloud use."></a>
 
@@ -27,7 +27,7 @@ Judges enter through the private Devpost link and install the supplied Chrome ex
   <a href="docs/assets/product/chrome-save-coastal-reading.webp"><img src="docs/assets/product/chrome-save-coastal-reading.webp" align="top" width="31%" alt="Chrome saves a highlighted Gyeongpo passage as reading."></a>
 </p>
 
-[Android preview](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) · [iOS source and build](apps/ios/README.md) · [Chrome walkthrough](docs/demo/README.md#public-chrome-zip-walkthrough)
+[Android preview](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) · [iOS source and build](https://github.com/Two-Weeks-Team/memoed.app/tree/main/apps/ios) · [Chrome walkthrough](https://github.com/Two-Weeks-Team/memoed.app/tree/main/docs/demo#public-chrome-zip-walkthrough)
 
 1. **Save.** Capture a photo, recording, or note on mobile, or save a selected passage as reading in Chrome. Memoed stores the original first.
 2. **Check the source.** Check whether a result comes from a personal note or saved reading, then open the source that supports it.
@@ -45,7 +45,7 @@ Judges enter through the private Devpost link and install the supplied Chrome ex
 | **iOS** | Apple Foundation Models (iOS 27+) / Gemini 3.5 Flash-Lite | Firebase Apple SDK 13.2.0 for cloud. Separate **local-only** device and **cloud-only** Debug runs. |
 | **Chrome** | Chrome-managed Gemini Nano / Gemini 3.5 Flash-Lite | Firebase Web 13.3.0 + AI Logic 3.1.0. **Prefer on-device**, **local 0 / cloud 1**. |
 
-The Android and Chrome counts come from recorded `PREFER_ON_DEVICE` runs. The configured Android APK used a Nano 4 typed plan, and Memoed assembled the answer from verified originals. The enrolled Chrome rehearsal used a private App Check debug provider and forced Prompt API absence (`--disable-features=AIPromptAPI`). Its returned cloud model SKU was not verified. The iPhone runs used `ONLY_ON_DEVICE` and `ONLY_IN_CLOUD` separately. [Recorded hybrid runs](docs/evidence/README.md#recorded-firebase-hybrid-runs) · [Separate iPhone runs](docs/evidence/README.md#ios).
+The Android and Chrome counts come from recorded `PREFER_ON_DEVICE` runs. The configured Android APK used a Nano 4 typed plan, and Memoed assembled the answer from verified originals. The enrolled Chrome rehearsal used a private App Check debug provider and forced Prompt API absence (`--disable-features=AIPromptAPI`). Its returned cloud model SKU was not verified. The iPhone runs used `ONLY_ON_DEVICE` and `ONLY_IN_CLOUD` separately. [Recorded hybrid runs](https://github.com/Two-Weeks-Team/memoed.app/tree/main/docs/evidence#recorded-firebase-hybrid-runs) · [Separate iPhone runs](docs/evidence/README.md#ios).
 
 The public Android APK ships without Firebase. iOS is source with your own signing, with no IPA. The Chrome on-device ZIP needs a ready English model. New Chrome Cloud-user sign-in and generation remain unverified. [Setup and support](docs/user/getting-started.md).
 
@@ -112,12 +112,12 @@ The [tracked Rust files under `crates/`](https://github.com/Two-Weeks-Team/memoe
 | --- | --- |
 | **Android** [APK setup](docs/user/getting-started.md#android) | Local capture and original lookup in the ARM64 preview APK. The APK ships without Firebase. AI requires a separately configured Debug build. Installation and first launch were checked on an Android 16 emulator. [Device runs and SDK code](docs/evidence/README.md#android) |
 | **iOS** [Source and simulator build](apps/ios/README.md#build-for-an-ios-simulator) | Build the local library and preparation flow from source. Sign with your own development provisioning for an iPhone. There is no downloadable IPA. [Simulator and configured iPhone runs](docs/evidence/README.md#ios) |
-| **Chrome on-device** [Public ZIP walkthrough](docs/demo/README.md#public-chrome-zip-walkthrough) | Save reading and reopen its highlighted original. Answers need supported desktop Chrome and a ready English model. The ZIP answered in a fresh Chrome 158 profile without Google sign-in. [Model and run evidence](docs/evidence/README.md#chrome) |
+| **Chrome on-device** [Public ZIP walkthrough](https://github.com/Two-Weeks-Team/memoed.app/tree/main/docs/demo#public-chrome-zip-walkthrough) | Save reading and reopen its highlighted original. Answers need supported desktop Chrome and a ready English model. The ZIP answered in a fresh Chrome 158 profile without Google sign-in. [Model and run evidence](docs/evidence/README.md#chrome) |
 | **Chrome Cloud preview** [Setup and access conditions](docs/user/getting-started.md#chrome-cloud-preview) | The separate ZIP opens the consent screen. Cloud access depends on eligible sign-in, App Check, enrollment and consent. New-user sign-in and Cloud generation were unverified. |
 
 The [Coastal journeys verification](docs/evidence/demo.md) documents an earlier browser run of search across 170 records, reopening originals, and corrections. Use the [local setup](docs/demo/README.md#run-coastal-journeys-in-your-browser) to repeat that room workflow.
 
-Start with the [Chrome Carmel walkthrough](docs/demo/README.md#public-chrome-zip-walkthrough) or the [mobile preparation and correction walkthrough](docs/demo/README.md#check-what-a-correction-changes). For model access, follow the [Android configured Debug](docs/user/getting-started.md#android), [iOS source and signing](docs/user/getting-started.md#ios), or [Chrome model setup](docs/user/getting-started.md#chrome-extension-and-companion). [Chrome Cloud preview and access requirements](docs/user/getting-started.md#chrome-cloud-preview). The [v0.1.0 release](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) provides the Android APK and Chrome ZIPs. [Build from source](docs/build/README.md).
+Start with the [Chrome Carmel walkthrough](https://github.com/Two-Weeks-Team/memoed.app/tree/main/docs/demo#public-chrome-zip-walkthrough) or the [mobile preparation and correction walkthrough](docs/demo/README.md#check-what-a-correction-changes). For model access, follow the [Android configured Debug](docs/user/getting-started.md#android), [iOS source and signing](docs/user/getting-started.md#ios), or [Chrome model setup](docs/user/getting-started.md#chrome-extension-and-companion). [Chrome Cloud preview and access requirements](docs/user/getting-started.md#chrome-cloud-preview). The [v0.1.0 release](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) provides the Android APK and Chrome ZIPs. [Build from source](https://github.com/Two-Weeks-Team/memoed.app/tree/main/docs/build).
 
 ## What we learned
 
@@ -144,7 +144,7 @@ You’re returning to Carmel and choosing where to walk at dawn and where to sta
 | Dawn route | “Try the south end” → Adding “past the tide pools” flags the selection for review. Reopen the original for the earlier wording. |
 | Where to stay | Avoid the inn’s parking → The parking selection stays in the plan while you review dawn. |
 
-[Carmel guide question](docs/demo/README.md#public-chrome-zip-walkthrough) · [Mobile correction walkthrough](docs/demo/README.md#check-what-a-correction-changes)
+[Carmel guide question](https://github.com/Two-Weeks-Team/memoed.app/tree/main/docs/demo#public-chrome-zip-walkthrough) · [Mobile correction walkthrough](docs/demo/README.md#check-what-a-correction-changes)
 
 ## Challenges
 
@@ -185,7 +185,7 @@ In a separate v0.1.0 Chrome trial without Google sign-in, we asked “What does 
 
 **Open original** reopened the saved guide and highlighted the same paragraph. You can check the wording yourself and see where the recommendation came from. [Original guide](https://memoed.app/samples/carmel-guide) · [Release receipt](https://github.com/Two-Weeks-Team/memoed.app/releases/download/v0.1.0/source-preview-manifest.json) · [Observation and source code](docs/evidence/README.md#chrome)
 
-**Video scenes in the screenshots above.** *00:24* Chrome saves the Gyeongpo article as reading with a link to its highlighted source ([save and reopen the Carmel sample](docs/demo/README.md#public-chrome-zip-walkthrough)). *01:14* Android search offers View original and Add to preparation ([reopened Fold8 recording](docs/evidence/README.md#product-screens)). *00:47* iOS selects trip notes to bring along ([preparation walkthrough](docs/demo/README.md#check-what-a-correction-changes)).
+**Video scenes in the screenshots above.** *00:24* Chrome saves the Gyeongpo article as reading with a link to its highlighted source ([save and reopen the Carmel sample](https://github.com/Two-Weeks-Team/memoed.app/tree/main/docs/demo#public-chrome-zip-walkthrough)). *01:14* Android search offers View original and Add to preparation ([reopened Fold8 recording](docs/evidence/README.md#product-screens)). *00:47* iOS selects trip notes to bring along ([preparation walkthrough](docs/demo/README.md#check-what-a-correction-changes)).
 
 <p>
   <img src="docs/assets/product/video-question-source-choices.webp" align="top" width="370" alt="Presentation illustration alongside the question: a roadside photo, your own Carmel words, and a saved article are shown as three distinct kinds of evidence.">

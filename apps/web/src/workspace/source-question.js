@@ -88,7 +88,7 @@ export function createSourceQuestion(confirmInstallation) {
       <p role="status" data-readiness>Checking the English on-device model…</p>
       <a href="/workspace/companion/local/" target="_blank" rel="noopener" data-prepare hidden>Prepare English on-device model</a>
       <p data-cloud-status hidden>Cloud comparison is currently unavailable in this workspace.
-        <a href="https://github.com/Two-Weeks-Team/memoed.app/blob/main/docs/evidence/README.md#recorded-firebase-hybrid-runs" target="_blank" rel="noopener">See recorded Firebase AI Logic runs</a>.
+        <a href="https://github.com/Two-Weeks-Team/memoed.app/tree/main/docs/evidence#recorded-firebase-hybrid-runs" target="_blank" rel="noopener">See recorded Firebase AI Logic runs</a>.
       </p>
       <div role="status" data-result></div>`;
     const active = current;
